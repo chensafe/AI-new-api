@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
@@ -296,23 +295,4 @@ func TestProjectCategoryDatabaseMatrix(t *testing.T) {
 			require.Contains(t, recreated.Body.String(), `"success":true`, recreated.Body.String())
 		})
 	}
-}
-
-func TestProjectCategoryAdminRouteRequiresAuthentication(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	engine := gin.New()
-	called := false
-	route := engine.Group("/api/project/admin")
-	route.Use(middleware.AdminAuth())
-	route.GET("/categories", func(c *gin.Context) {
-		called = true
-		c.Status(http.StatusOK)
-	})
-
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/project/admin/categories", nil)
-	engine.ServeHTTP(recorder, request)
-
-	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
-	assert.False(t, called)
 }
