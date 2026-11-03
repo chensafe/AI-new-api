@@ -2,7 +2,9 @@ package controller
 
 import (
 	"errors"
+	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -12,8 +14,9 @@ import (
 )
 
 const (
-	ProjectNotFoundMessage  = "Project not found"
-	ProjectInvalidIDMessage = "Invalid project ID"
+	ProjectNotFoundMessage          = "Project not found"
+	ProjectInvalidIDMessage         = "Invalid project ID"
+	ProjectInvalidCategoryIDMessage = "Invalid project category ID"
 )
 
 type publicProjectOwner struct {
@@ -24,8 +27,15 @@ type publicProjectOwner struct {
 type publicProjectCategory struct {
 	Id          int    `json:"id"`
 	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Description string `json:"description"`
 	SortOrder   int    `json:"sort_order"`
+}
+
+type publicProjectListMember struct {
+	Id        int    `json:"id"`
+	Name      string `json:"name"`
+	AvatarUrl string `json:"avatar_url,omitempty"`
+	SortOrder int    `json:"sort_order"`
 }
 
 type publicProjectMember struct {
@@ -43,7 +53,24 @@ type publicProjectImage struct {
 	SortOrder int    `json:"sort_order"`
 }
 
-type publicProject struct {
+type publicProjectList struct {
+	Id                int                            `json:"id"`
+	Title             string                         `json:"title"`
+	Summary           string                         `json:"summary"`
+	CoverImageUrl     string                         `json:"cover_image_url,omitempty"`
+	TechStack         string                         `json:"tech_stack,omitempty"`
+	Tags              string                         `json:"tags,omitempty"`
+	PublicationStatus model.ProjectPublicationStatus `json:"publication_status"`
+	DevelopmentStatus model.ProjectDevelopmentStatus `json:"development_status"`
+	LikeCount         int64                          `json:"like_count"`
+	ViewCount         int64                          `json:"view_count"`
+	CreatedAt         int64                          `json:"created_at"`
+	UpdatedAt         int64                          `json:"updated_at"`
+	Category          *publicProjectCategory         `json:"category,omitempty"`
+	Members           []publicProjectListMember      `json:"members,omitempty"`
+}
+
+type publicProjectDetail struct {
 	Id                int                            `json:"id"`
 	Title             string                         `json:"title"`
 	Summary           string                         `json:"summary"`
@@ -70,7 +97,15 @@ type publicProject struct {
 
 func ListPublishedProjects(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	categoryID, _ := strconv.Atoi(c.Query("category_id"))
+	categoryID := 0
+	if rawCategoryID, exists := c.GetQuery("category_id"); exists {
+		parsed, err := strconv.Atoi(strings.TrimSpace(rawCategoryID))
+		if err != nil || parsed <= 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectInvalidCategoryIDMessage))
+			return
+		}
+		categoryID = parsed
+	}
 	projects, total, err := model.ListPublishedProjects(model.ProjectListOptions{
 		Search:            c.Query("search"),
 		CategoryId:        categoryID,
@@ -86,9 +121,9 @@ func ListPublishedProjects(c *gin.Context) {
 		return
 	}
 
-	items := make([]publicProject, 0, len(projects))
+	items := make([]publicProjectList, 0, len(projects))
 	for i := range projects {
-		items = append(items, toPublicProject(&projects[i], false))
+		items = append(items, toPublicProjectList(&projects[i]))
 	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(items)
@@ -110,7 +145,7 @@ func GetPublishedProject(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, toPublicProject(project, c.GetInt("id") > 0))
+	common.ApiSuccess(c, toPublicProjectDetail(project, c.GetInt("id") > 0))
 }
 
 func ListEnabledProjectCategories(c *gin.Context) {
@@ -119,11 +154,48 @@ func ListEnabledProjectCategories(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, categories)
+	result := make([]publicProjectCategory, 0, len(categories))
+	for _, category := range categories {
+		result = append(result, toPublicProjectCategory(category))
+	}
+	common.ApiSuccess(c, result)
 }
 
-func toPublicProject(project *model.Project, includeContact bool) publicProject {
-	result := publicProject{
+func toPublicProjectList(project *model.Project) publicProjectList {
+	result := publicProjectList{
+		Id:                project.Id,
+		Title:             project.Title,
+		Summary:           project.Summary,
+		CoverImageUrl:     project.CoverImageUrl,
+		TechStack:         project.TechStack,
+		Tags:              project.Tags,
+		PublicationStatus: project.PublicationStatus,
+		DevelopmentStatus: project.DevelopmentStatus,
+		LikeCount:         project.LikeCount,
+		ViewCount:         project.ViewCount,
+		CreatedAt:         project.CreatedAt,
+		UpdatedAt:         project.UpdatedAt,
+	}
+	if project.Category.Id > 0 {
+		category := toPublicProjectCategory(project.Category)
+		result.Category = &category
+	}
+	if memberCount := min(len(project.Members), 3); memberCount > 0 {
+		result.Members = make([]publicProjectListMember, 0, memberCount)
+		for _, member := range project.Members[:memberCount] {
+			result.Members = append(result.Members, publicProjectListMember{
+				Id:        member.Id,
+				Name:      member.Name,
+				AvatarUrl: member.AvatarUrl,
+				SortOrder: member.SortOrder,
+			})
+		}
+	}
+	return result
+}
+
+func toPublicProjectDetail(project *model.Project, includeContact bool) publicProjectDetail {
+	result := publicProjectDetail{
 		Id:                project.Id,
 		Title:             project.Title,
 		Summary:           project.Summary,
@@ -152,12 +224,8 @@ func toPublicProject(project *model.Project, includeContact bool) publicProject 
 		}
 	}
 	if project.Category.Id > 0 {
-		result.Category = &publicProjectCategory{
-			Id:          project.Category.Id,
-			Name:        project.Category.Name,
-			Description: project.Category.Description,
-			SortOrder:   project.Category.SortOrder,
-		}
+		category := toPublicProjectCategory(project.Category)
+		result.Category = &category
 	}
 	if len(project.Members) > 0 {
 		result.Members = make([]publicProjectMember, 0, len(project.Members))
@@ -183,4 +251,13 @@ func toPublicProject(project *model.Project, includeContact bool) publicProject 
 		}
 	}
 	return result
+}
+
+func toPublicProjectCategory(category model.ProjectCategory) publicProjectCategory {
+	return publicProjectCategory{
+		Id:          category.Id,
+		Name:        category.Name,
+		Description: category.Description,
+		SortOrder:   category.SortOrder,
+	}
 }

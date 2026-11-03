@@ -101,6 +101,122 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
+func withProjectRouterHeaderNav(t *testing.T, raw string) {
+	t.Helper()
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	previous, hadPrevious := common.OptionMap["HeaderNavModules"]
+	common.OptionMap["HeaderNavModules"] = raw
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if hadPrevious {
+			common.OptionMap["HeaderNavModules"] = previous
+			return
+		}
+		delete(common.OptionMap, "HeaderNavModules")
+	})
+}
+
+func setupProjectRouteTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "project-public-router.db")), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis := common.RedisEnabled
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.RedisEnabled = previousRedis
+		require.NoError(t, sqlDB.Close())
+	})
+	require.NoError(t, db.AutoMigrate(
+		&model.User{},
+		&model.UserSession{},
+		&model.AuditLog{},
+		&model.Option{},
+		&model.ProjectCategory{},
+		&model.Project{},
+		&model.ProjectMember{},
+		&model.ProjectImage{},
+		&model.ProjectLike{},
+	))
+	return db
+}
+
+func TestProjectPublicRoutesModuleGate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupProjectRouteTestDB(t)
+	owner := model.User{
+		Username: "project-route-owner", Password: "unused", DisplayName: "Project Owner",
+		Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default",
+		AuthVersion: 1, AffCode: "project-route-owner-aff",
+	}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Route Tools", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId: owner.Id, CategoryId: category.Id, Title: "Route Project", Summary: "Route summary",
+		Description: "Route description", PublicationStatus: model.ProjectPublicationStatusPublished,
+		DevelopmentStatus: model.ProjectDevelopmentStatusMaintained,
+	}
+	require.NoError(t, db.Create(&project).Error)
+	session, err := service.CreateLoginSession(owner.Id, "password", "127.0.0.1", "project-route-test")
+	require.NoError(t, err)
+	engine := newAccessTokenScopeTestEngine(t)
+	paths := []string{
+		"/api/projects",
+		"/api/projects/" + strconv.Itoa(project.Id),
+		"/api/project-categories",
+	}
+	perform := func(t *testing.T, path, token string) int {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+
+	t.Run("public", func(t *testing.T) {
+		withProjectRouterHeaderNav(t, `{"projects":{"enabled":true,"requireAuth":false}}`)
+		for _, path := range paths {
+			assert.Equal(t, http.StatusOK, perform(t, path, ""), path)
+		}
+	})
+
+	t.Run("require auth", func(t *testing.T) {
+		withProjectRouterHeaderNav(t, `{"projects":{"enabled":true,"requireAuth":true}}`)
+		for _, path := range paths {
+			assert.Equal(t, http.StatusUnauthorized, perform(t, path, ""), path)
+			assert.Equal(t, http.StatusOK, perform(t, path, session.AccessToken), path)
+		}
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		withProjectRouterHeaderNav(t, `{"projects":{"enabled":false,"requireAuth":false}}`)
+		for _, path := range paths {
+			assert.Equal(t, http.StatusForbidden, perform(t, path, ""), path)
+			assert.Equal(t, http.StatusForbidden, perform(t, path, session.AccessToken), path)
+		}
+	})
+}
+
 func TestProjectCategoryAdminRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "project-admin-router.db")), &gorm.Config{

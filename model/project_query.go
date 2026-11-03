@@ -1,11 +1,16 @@
 package model
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 )
+
+var projectTextFolder = cases.Fold()
 
 type ProjectListOptions struct {
 	Search            string
@@ -16,6 +21,41 @@ type ProjectListOptions struct {
 	Sort              string
 	Page              int
 	PageSize          int
+}
+
+func normalizeProjectCanonicalText(value string) string {
+	return strings.Join(strings.Fields(projectTextFolder.String(norm.NFKC.String(value))), " ")
+}
+
+func projectTextListKey(value string) string {
+	tokens := make([]string, 0)
+	for token := range strings.SplitSeq(value, ",") {
+		if token = normalizeProjectCanonicalText(token); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	if len(tokens) == 0 {
+		return ""
+	}
+	slices.Sort(tokens)
+	tokens = slices.Compact(tokens)
+	return "," + strings.Join(tokens, ",") + ","
+}
+
+func projectSearchText(project *Project) string {
+	return normalizeProjectCanonicalText(strings.Join([]string{
+		project.Title,
+		project.Summary,
+		project.Description,
+		project.TechStack,
+		project.Tags,
+	}, "\n"))
+}
+
+func (project *Project) refreshSearchFields() {
+	project.SearchText = projectSearchText(project)
+	project.TechStackKey = projectTextListKey(project.TechStack)
+	project.TagsKey = projectTextListKey(project.Tags)
 }
 
 func ListPublishedProjects(options ProjectListOptions) ([]Project, int64, error) {
@@ -33,18 +73,14 @@ func ListPublishedProjects(options ProjectListOptions) ([]Project, int64, error)
 
 	query := DB.Model(&Project{}).
 		Where("publication_status = ?", ProjectPublicationStatusPublished)
-	if search := strings.ToLower(strings.TrimSpace(options.Search)); search != "" {
-		like := "%" + search + "%"
-		query = query.Where(
-			"LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(description) LIKE ? OR LOWER(tech_stack) LIKE ? OR LOWER(tags) LIKE ?",
-			like, like, like, like, like,
-		)
+	if search := normalizeProjectCanonicalText(options.Search); search != "" {
+		query = query.Where("search_text LIKE ? ESCAPE '!'", "%"+escapeProjectLike(search)+"%")
 	}
 	if options.CategoryId > 0 {
 		query = query.Where("category_id = ?", options.CategoryId)
 	}
-	query = filterProjectTextList(query, "tech_stack", options.Technology)
-	query = filterProjectTextList(query, "tags", options.Tag)
+	query = filterProjectTextList(query, "tech_stack_key", options.Technology)
+	query = filterProjectTextList(query, "tags_key", options.Tag)
 	if options.DevelopmentStatus != "" {
 		query = query.Where("development_status = ?", options.DevelopmentStatus)
 	}
@@ -79,18 +115,22 @@ func ListPublishedProjects(options ProjectListOptions) ([]Project, int64, error)
 }
 
 func filterProjectTextList(query *gorm.DB, column, value string) *gorm.DB {
-	value = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(value)), " ", "")
+	value = normalizeProjectCanonicalText(value)
 	if value == "" {
 		return query
 	}
-	normalizedColumn := "REPLACE(LOWER(" + column + "), ' ', '')"
 	return query.Where(
-		normalizedColumn+" = ? OR "+normalizedColumn+" LIKE ? OR "+normalizedColumn+" LIKE ? OR "+normalizedColumn+" LIKE ?",
-		value,
-		value+",%",
-		"%,"+value,
-		"%,"+value+",%",
+		column+" LIKE ? ESCAPE '!'",
+		"%,"+escapeProjectLike(value)+",%",
 	)
+}
+
+func escapeProjectLike(value string) string {
+	return strings.NewReplacer(
+		"!", "!!",
+		"%", "!%",
+		"_", "!_",
+	).Replace(value)
 }
 
 func GetPublishedProject(id int) (*Project, error) {
@@ -121,4 +161,58 @@ func ListEnabledProjectCategories() ([]ProjectCategory, error) {
 		Order("sort_order ASC, id ASC").
 		Find(&categories).Error
 	return categories, err
+}
+
+func migrateProjectSearchFields(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable(&Project{}) {
+		return nil
+	}
+	for _, field := range []string{"SearchText", "TechStackKey", "TagsKey"} {
+		if !db.Migrator().HasColumn(&Project{}, field) {
+			if err := db.Migrator().AddColumn(&Project{}, field); err != nil {
+				return err
+			}
+		}
+	}
+
+	var projects []Project
+	if err := db.Unscoped().
+		Select("id", "title", "summary", "description", "tech_stack", "tags", "search_text", "tech_stack_key", "tags_key").
+		Order("id ASC").
+		Find(&projects).Error; err != nil {
+		return err
+	}
+	if projectSearchMigrationComplete(projects) {
+		return nil
+	}
+
+	return db.Transaction(func(tx *gorm.DB) error {
+		for i := range projects {
+			project := &projects[i]
+			project.refreshSearchFields()
+			if err := tx.Unscoped().
+				Model(&Project{}).
+				Where("id = ?", project.Id).
+				UpdateColumns(map[string]any{
+					"search_text":    project.SearchText,
+					"tech_stack_key": project.TechStackKey,
+					"tags_key":       project.TagsKey,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func projectSearchMigrationComplete(projects []Project) bool {
+	for i := range projects {
+		project := projects[i]
+		if project.SearchText != projectSearchText(&project) ||
+			project.TechStackKey != projectTextListKey(project.TechStack) ||
+			project.TagsKey != projectTextListKey(project.Tags) {
+			return false
+		}
+	}
+	return true
 }

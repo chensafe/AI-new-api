@@ -47,6 +47,9 @@ type Project struct {
 	TechStack         string                   `json:"tech_stack,omitempty" gorm:"type:text"`
 	Tags              string                   `json:"tags,omitempty" gorm:"type:text"`
 	RecruitingRoles   string                   `json:"recruiting_roles,omitempty" gorm:"type:text"`
+	SearchText        string                   `json:"-" gorm:"type:text"`
+	TechStackKey      string                   `json:"-" gorm:"type:text"`
+	TagsKey           string                   `json:"-" gorm:"type:text"`
 	PublicationStatus ProjectPublicationStatus `json:"publication_status" gorm:"size:16;not null;index:idx_projects_publication_status"`
 	DevelopmentStatus ProjectDevelopmentStatus `json:"development_status" gorm:"size:16;not null;index:idx_projects_development_status"`
 	LikeCount         int64                    `json:"like_count" gorm:"not null;default:0"`
@@ -59,6 +62,11 @@ type Project struct {
 	Members           []ProjectMember          `json:"members,omitempty" gorm:"foreignKey:ProjectId"`
 	Images            []ProjectImage           `json:"images,omitempty" gorm:"foreignKey:ProjectId"`
 	Likes             []ProjectLike            `json:"likes,omitempty" gorm:"foreignKey:ProjectId"`
+}
+
+func (project *Project) BeforeSave(_ *gorm.DB) error {
+	project.refreshSearchFields()
+	return nil
 }
 
 type ProjectMember struct {

@@ -20,6 +20,36 @@ type projectQueryFixture struct {
 	unlisted Project
 }
 
+type legacyProjectSearchProject struct {
+	Id                int                      `gorm:"primaryKey"`
+	OwnerId           int                      `gorm:"not null;index"`
+	CategoryId        int                      `gorm:"index"`
+	Title             string                   `gorm:"size:160;not null"`
+	Summary           string                   `gorm:"size:500;not null"`
+	Description       string                   `gorm:"type:text;not null"`
+	CoverImageUrl     string                   `gorm:"size:1024"`
+	RepositoryUrl     string                   `gorm:"size:1024"`
+	DemoUrl           string                   `gorm:"size:1024"`
+	DocsUrl           string                   `gorm:"size:1024"`
+	ContactUrl        string                   `gorm:"size:1024"`
+	TechStack         string                   `gorm:"type:text"`
+	Tags              string                   `gorm:"type:text"`
+	RecruitingRoles   string                   `gorm:"type:text"`
+	PublicationStatus ProjectPublicationStatus `gorm:"size:16;not null"`
+	DevelopmentStatus ProjectDevelopmentStatus `gorm:"size:16;not null"`
+	LikeCount         int64                    `gorm:"not null;default:0"`
+	ViewCount         int64                    `gorm:"not null;default:0"`
+	CreatedAt         int64                    `gorm:"autoCreateTime"`
+	UpdatedAt         int64                    `gorm:"autoUpdateTime"`
+	DeletedAt         gorm.DeletedAt           `gorm:"index"`
+}
+
+var legacyProjectSearchTableName string
+
+func (legacyProjectSearchProject) TableName() string {
+	return legacyProjectSearchTableName
+}
+
 func seedProjectQueryFixture(t *testing.T, db *gorm.DB) projectQueryFixture {
 	t.Helper()
 
@@ -302,6 +332,132 @@ func TestProjectPublicDatabaseMatrix(t *testing.T) {
 			categories, err := ListEnabledProjectCategories()
 			require.NoError(t, err)
 			assert.Len(t, categories, 2)
+		})
+	}
+}
+
+func TestProjectPublicNormalizedSearchMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useProjectQueryTestDB(t, dialect)
+			owner := User{Username: "normalized-owner-" + dialect, Password: "unused", AffCode: "normalized-owner-" + dialect}
+			require.NoError(t, db.Create(&owner).Error)
+			category := ProjectCategory{Name: "Normalized " + dialect, Enabled: true}
+			require.NoError(t, db.Create(&category).Error)
+
+			mixed := Project{
+				OwnerId:           owner.Id,
+				CategoryId:        category.Id,
+				Title:             "Alpha CAFÉ 中文项目 ＦＵＬＬ Bang! 100% a_b MixedCase",
+				Summary:           "Mixed normalized search text",
+				Description:       "Literal percent 100% and underscore a_b",
+				TechStack:         "Café, 中文, ＡＩ, 100%, a_b",
+				Tags:              "CAFÉ, 中文, 中文标签, AI, 100%, a_b",
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+				CreatedAt:         100,
+			}
+			negative := Project{
+				OwnerId:           owner.Id,
+				CategoryId:        category.Id,
+				Title:             "100X aXb unrelated",
+				Summary:           "Must not match escaped wildcard searches",
+				Description:       "No literal wildcard search terms",
+				TechStack:         "100X, aXb",
+				Tags:              "100X, aXb",
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+				CreatedAt:         200,
+			}
+			require.NoError(t, db.Create(&mixed).Error)
+			require.NoError(t, db.Create(&negative).Error)
+			assert.NotEmpty(t, mixed.SearchText)
+			assert.NotEmpty(t, mixed.TechStackKey)
+			assert.NotEmpty(t, mixed.TagsKey)
+
+			for _, search := range []string{"alpha", "CAFÉ", "中文项目", "full", "bang!", "100%", "a_b", "mixedcase"} {
+				t.Run("search "+search, func(t *testing.T) {
+					projects, total, err := ListPublishedProjects(ProjectListOptions{Search: search, Page: 1, PageSize: 20})
+					require.NoError(t, err)
+					assert.EqualValues(t, 1, total)
+					require.Len(t, projects, 1)
+					assert.Equal(t, mixed.Id, projects[0].Id)
+				})
+			}
+			for _, tc := range []struct {
+				name  string
+				value string
+			}{
+				{name: "accented", value: "café"},
+				{name: "cjk", value: "中文"},
+				{name: "full-width", value: "ai"},
+				{name: "percent", value: "100%"},
+				{name: "underscore", value: "A_B"},
+			} {
+				t.Run("technology "+tc.name, func(t *testing.T) {
+					projects, total, err := ListPublishedProjects(ProjectListOptions{Technology: tc.value, Page: 1, PageSize: 20})
+					require.NoError(t, err)
+					assert.EqualValues(t, 1, total)
+					require.Len(t, projects, 1)
+					assert.Equal(t, mixed.Id, projects[0].Id)
+				})
+				t.Run("tag "+tc.name, func(t *testing.T) {
+					projects, total, err := ListPublishedProjects(ProjectListOptions{Tag: tc.value, Page: 1, PageSize: 20})
+					require.NoError(t, err)
+					assert.EqualValues(t, 1, total)
+					require.Len(t, projects, 1)
+					assert.Equal(t, mixed.Id, projects[0].Id)
+				})
+			}
+
+			mixed.Title = "Updated CAFÉ Search"
+			require.NoError(t, db.Save(&mixed).Error)
+			assert.Contains(t, mixed.SearchText, "updated café search")
+		})
+	}
+}
+
+func TestProjectPublicNormalizedMigrationMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openProjectTestDB(t, dialect)
+			require.NoError(t, db.AutoMigrate(&User{}, &ProjectCategory{}))
+			require.NoError(t, db.Create(&User{
+				Id: 1, Username: "legacy-owner-" + dialect, Password: "unused", AffCode: "legacy-owner-" + dialect,
+			}).Error)
+			require.NoError(t, db.Create(&ProjectCategory{
+				Id: 1, Name: "Legacy Category " + dialect, Enabled: true,
+			}).Error)
+			legacyProjectSearchTableName = db.NamingStrategy.TableName("Project")
+			require.NoError(t, db.AutoMigrate(&legacyProjectSearchProject{}))
+			legacy := legacyProjectSearchProject{
+				OwnerId:           1,
+				CategoryId:        1,
+				Title:             "Legacy CAFÉ 中文项目 ＦＵＬＬ 100% a_b",
+				Summary:           "Legacy summary",
+				Description:       "Legacy description",
+				TechStack:         "Café, 中文, ＡＩ, 100%, a_b",
+				Tags:              "CAFÉ, 中文, 中文标签, AI, 100%, a_b",
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+			}
+			require.NoError(t, db.Create(&legacy).Error)
+
+			require.NoError(t, migrateProjectSearchFields(db))
+			require.NoError(t, migrateProjectSearchFields(db))
+			var migrated Project
+			require.NoError(t, db.Unscoped().First(&migrated, legacy.Id).Error)
+			assert.Contains(t, migrated.SearchText, "legacy café 中文项目 full 100% a_b")
+			assert.Equal(t, ",100%,a_b,ai,café,中文,", migrated.TechStackKey)
+			assert.Equal(t, ",100%,a_b,ai,café,中文,中文标签,", migrated.TagsKey)
+
+			require.NoError(t, db.AutoMigrate(&Project{}))
+			require.NoError(t, migrateProjectSearchFields(db))
+			var repeated Project
+			require.NoError(t, db.Unscoped().First(&repeated, legacy.Id).Error)
+			assert.Equal(t, migrated.SearchText, repeated.SearchText)
+			assert.Equal(t, migrated.TechStackKey, repeated.TechStackKey)
+			assert.Equal(t, migrated.TagsKey, repeated.TagsKey)
 		})
 	}
 }
