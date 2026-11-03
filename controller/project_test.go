@@ -2,11 +2,21 @@ package controller
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +34,92 @@ import (
 )
 
 var projectInteractionViewerSequence atomic.Uint64
+
+func projectImageTestPNG(t *testing.T) []byte {
+	t.Helper()
+	var body bytes.Buffer
+	source := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	source.Set(0, 0, color.RGBA{R: 255, A: 255})
+	require.NoError(t, png.Encode(&body, source))
+	return body.Bytes()
+}
+
+func projectImageTestJPEG(t *testing.T) []byte {
+	t.Helper()
+	var body bytes.Buffer
+	source := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	source.Set(0, 0, color.RGBA{G: 255, A: 255})
+	require.NoError(t, jpeg.Encode(&body, source, nil))
+	return body.Bytes()
+}
+
+func projectImageTestWebP(t *testing.T) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+	require.NoError(t, err)
+	return data
+}
+
+func projectImageTestAnimatedPNG(t *testing.T) []byte {
+	t.Helper()
+	data := projectImageTestPNG(t)
+	chunkData := make([]byte, 8)
+	binary.BigEndian.PutUint32(chunkData[:4], 2)
+	chunkTypeAndData := append([]byte("acTL"), chunkData...)
+	chunk := make([]byte, 12+len(chunkData))
+	binary.BigEndian.PutUint32(chunk[:4], uint32(len(chunkData)))
+	copy(chunk[4:8], "acTL")
+	copy(chunk[8:16], chunkData)
+	binary.BigEndian.PutUint32(chunk[16:], crc32.ChecksumIEEE(chunkTypeAndData))
+	insertAt := 8 + 12 + 13
+	return append(append(append([]byte{}, data[:insertAt]...), chunk...), data[insertAt:]...)
+}
+
+func projectImageMultipartRequest(
+	t *testing.T,
+	files []struct {
+		filename string
+		data     []byte
+	},
+) (*httptest.ResponseRecorder, *http.Request) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, file := range files {
+		part, err := writer.CreateFormFile(projectImageUploadFieldName, file.filename)
+		require.NoError(t, err)
+		_, err = part.Write(file.data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/projects/images", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	return recorder, request
+}
+
+func callProjectImageUpload(t *testing.T, filename string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder, request := projectImageMultipartRequest(t, []struct {
+		filename string
+		data     []byte
+	}{{filename: filename, data: data}})
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set("id", 42)
+	UploadProjectImage(context)
+	return recorder
+}
+
+func callProjectImageGet(filename string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Params = gin.Params{{Key: "filename", Value: filename}}
+	context.Request = httptest.NewRequest(http.MethodGet, "/api/project-images/"+filename, nil)
+	GetProjectImage(context)
+	return recorder
+}
 
 func uniqueProjectInteractionViewer(t *testing.T) (int, string) {
 	t.Helper()
@@ -1160,4 +1256,176 @@ func TestProjectMutationControllerMapsBudgetErrors(t *testing.T) {
 	response := decodeProjectMutationTestResponse(t, recorder)
 	assert.False(t, response.Success)
 	assert.Equal(t, ProjectDescriptionTooLongMessage, response.MessageKey)
+}
+
+func TestProjectImageUploadAcceptsStaticFormatsAndServesThem(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	testCases := []struct {
+		name        string
+		filename    string
+		data        func(*testing.T) []byte
+		contentType string
+		extension   string
+	}{
+		{name: "jpeg", filename: "original.bin", data: projectImageTestJPEG, contentType: "image/jpeg", extension: ".jpg"},
+		{name: "png", filename: "original.txt", data: projectImageTestPNG, contentType: "image/png", extension: ".png"},
+		{name: "webp", filename: "original.dat", data: projectImageTestWebP, contentType: "image/webp", extension: ".webp"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			directory := t.TempDir()
+			t.Setenv("PROJECT_IMAGE_DIR", directory)
+			data := testCase.data(t)
+
+			recorder := callProjectImageUpload(t, testCase.filename, data)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			var response struct {
+				Success bool                       `json:"success"`
+				Data    projectImageUploadResponse `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+			require.True(t, response.Success)
+			require.True(t, strings.HasPrefix(response.Data.Url, "/api/project-images/"), response.Data.Url)
+
+			filename := strings.TrimPrefix(response.Data.Url, "/api/project-images/")
+			assert.True(t, projectImageFilenamePattern.MatchString(filename), filename)
+			assert.True(t, strings.HasSuffix(filename, testCase.extension), filename)
+			assert.NotContains(t, filename, testCase.filename)
+
+			entries, err := os.ReadDir(directory)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			assert.Equal(t, filename, entries[0].Name())
+
+			served := callProjectImageGet(filename)
+			require.Equal(t, http.StatusOK, served.Code, served.Body.String())
+			assert.Equal(t, testCase.contentType, served.Header().Get("Content-Type"))
+			assert.Equal(t, data, served.Body.Bytes())
+
+			stored, err := os.ReadFile(filepath.Join(directory, filename))
+			require.NoError(t, err)
+			assert.Equal(t, data, stored)
+		})
+	}
+}
+
+func TestProjectImageUploadRejectsInvalidFiles(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("PROJECT_IMAGE_DIR", t.TempDir())
+	validPNG := projectImageTestPNG(t)
+	testCases := []struct {
+		name       string
+		filename   string
+		data       []byte
+		wantStatus int
+		wantKey    string
+	}{
+		{
+			name:       "unsupported SVG content",
+			filename:   "disguised.png",
+			data:       []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
+			wantStatus: http.StatusUnsupportedMediaType,
+			wantKey:    ProjectImageUnsupportedTypeMessage,
+		},
+		{
+			name:       "animated PNG",
+			filename:   "animated.png",
+			data:       projectImageTestAnimatedPNG(t),
+			wantStatus: http.StatusUnsupportedMediaType,
+			wantKey:    ProjectImageUnsupportedTypeMessage,
+		},
+		{
+			name:       "empty file",
+			filename:   "empty.png",
+			data:       nil,
+			wantStatus: http.StatusBadRequest,
+			wantKey:    ProjectImageEmptyMessage,
+		},
+		{
+			name:       "oversized file",
+			filename:   "large.png",
+			data:       bytes.Repeat([]byte{0x01}, int(projectImageMaxBytes)+1),
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantKey:    ProjectImageTooLargeMessage,
+		},
+		{
+			name:       "filename traversal",
+			filename:   "../traversal.png",
+			data:       validPNG,
+			wantStatus: http.StatusBadRequest,
+			wantKey:    ProjectImageInvalidFilenameMessage,
+		},
+		{
+			name:       "windows filename traversal",
+			filename:   `..\traversal.png`,
+			data:       validPNG,
+			wantStatus: http.StatusBadRequest,
+			wantKey:    ProjectImageInvalidFilenameMessage,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := callProjectImageUpload(t, testCase.filename, testCase.data)
+			assert.Equal(t, testCase.wantStatus, recorder.Code, recorder.Body.String())
+			var response struct {
+				MessageKey string `json:"message_key"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+			assert.Equal(t, testCase.wantKey, response.MessageKey)
+		})
+	}
+}
+
+func TestProjectImageUploadRejectsMalformedAndMultipleFileRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("PROJECT_IMAGE_DIR", t.TempDir())
+
+	t.Run("malformed multipart", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/projects/images", strings.NewReader("not multipart"))
+		request.Header.Set("Content-Type", "multipart/form-data")
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = request
+		UploadProjectImage(context)
+
+		assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		assert.Contains(t, recorder.Body.String(), ProjectImageInvalidRequestMessage)
+	})
+
+	t.Run("multiple files", func(t *testing.T) {
+		pngData := projectImageTestPNG(t)
+		recorder, request := projectImageMultipartRequest(t, []struct {
+			filename string
+			data     []byte
+		}{
+			{filename: "one.png", data: pngData},
+			{filename: "two.png", data: pngData},
+		})
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = request
+		UploadProjectImage(context)
+
+		assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		assert.Contains(t, recorder.Body.String(), ProjectImageMultipleFilesMessage)
+	})
+}
+
+func TestProjectImageServingRejectsTraversalAndDisguisedFiles(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	directory := t.TempDir()
+	parent := filepath.Dir(directory)
+	require.NoError(t, os.WriteFile(filepath.Join(parent, "secret.png"), projectImageTestPNG(t), 0o600))
+	t.Setenv("PROJECT_IMAGE_DIR", directory)
+
+	traversal := callProjectImageGet("../secret.png")
+	assert.Equal(t, http.StatusBadRequest, traversal.Code)
+	assert.NotContains(t, traversal.Body.String(), "secret")
+
+	disguisedFilename := strings.Repeat("a", 32) + ".png"
+	require.NoError(t, os.WriteFile(filepath.Join(directory, disguisedFilename), []byte("not an image"), 0o600))
+	disguised := callProjectImageGet(disguisedFilename)
+	assert.Equal(t, http.StatusNotFound, disguised.Code)
+	assert.NotContains(t, disguised.Body.String(), "not an image")
 }

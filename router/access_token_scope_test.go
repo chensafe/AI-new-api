@@ -5,6 +5,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"image"
+	"image/color"
+	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -424,6 +428,83 @@ func TestProjectInteractionRoutesAuthorizationAndModuleGate(t *testing.T) {
 	withProjectRouterHeaderNav(t, `{"projects":{"enabled":false}}`)
 	assert.Equal(t, http.StatusForbidden, perform(http.MethodPost, path, session.AccessToken).Code)
 	assert.Equal(t, http.StatusForbidden, perform(http.MethodDelete, path, session.AccessToken).Code)
+}
+
+func TestProjectImageRoutesAuthorizationServingAndModuleGate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupProjectRouteTestDB(t)
+	user := model.User{
+		Username: "project-image-user", Password: "unused", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "project-image-user-aff",
+	}
+	require.NoError(t, db.Create(&user).Error)
+	session, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "project-image-route")
+	require.NoError(t, err)
+	t.Setenv("PROJECT_IMAGE_DIR", t.TempDir())
+	engine := newAccessTokenScopeTestEngine(t)
+
+	var imageBody bytes.Buffer
+	source := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	source.Set(0, 0, color.RGBA{B: 255, A: 255})
+	require.NoError(t, png.Encode(&imageBody, source))
+	imageData := imageBody.Bytes()
+	multipartBody := func() ([]byte, string) {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, err := writer.CreateFormFile("file", "screenshot.png")
+		require.NoError(t, err)
+		_, err = part.Write(imageData)
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		return body.Bytes(), writer.FormDataContentType()
+	}
+	performUpload := func(token string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, contentType := multipartBody()
+		request := httptest.NewRequest(http.MethodPost, "/api/projects/images", bytes.NewReader(body))
+		request.Header.Set("Content-Type", contentType)
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		return recorder
+	}
+	performGet := func(imageURL string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, imageURL, nil)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	withProjectRouterHeaderNav(t, `{"projects":{"enabled":true,"requireAuth":false}}`)
+	assert.Equal(t, http.StatusUnauthorized, performUpload("").Code)
+
+	withProjectRouterHeaderNav(t, `{"projects":{"enabled":false}}`)
+	assert.Equal(t, http.StatusForbidden, performUpload(session.AccessToken).Code)
+
+	withProjectRouterHeaderNav(t, `{"projects":{"enabled":true,"requireAuth":false}}`)
+	uploaded := performUpload(session.AccessToken)
+	require.Equal(t, http.StatusOK, uploaded.Code, uploaded.Body.String())
+	var response struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Url string `json:"url"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(uploaded.Body.Bytes(), &response), uploaded.Body.String())
+	require.True(t, response.Success)
+	require.NotEmpty(t, response.Data.Url)
+
+	served := performGet(response.Data.Url)
+	require.Equal(t, http.StatusOK, served.Code, served.Body.String())
+	assert.Equal(t, "image/png", served.Header().Get("Content-Type"))
+	assert.Equal(t, imageData, served.Body.Bytes())
+
+	withProjectRouterHeaderNav(t, `{"projects":{"enabled":false}}`)
+	assert.Equal(t, http.StatusForbidden, performGet(response.Data.Url).Code)
 }
 
 func TestProjectCategoryAdminRoutes(t *testing.T) {
