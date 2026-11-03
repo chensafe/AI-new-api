@@ -86,6 +86,10 @@ func LockProjectForUpdate(tx *gorm.DB) *gorm.DB {
 	return lockForUpdate(tx)
 }
 
+func LockProjectCategoryForUpdate(tx *gorm.DB) *gorm.DB {
+	return lockForUpdate(tx)
+}
+
 type ProjectMember struct {
 	Id         int            `json:"id"`
 	ProjectId  int            `json:"project_id" gorm:"not null;index:idx_project_members_project_id"`

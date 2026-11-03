@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -214,6 +216,159 @@ func TestProjectPublicRoutesModuleGate(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, perform(t, path, ""), path)
 			assert.Equal(t, http.StatusForbidden, perform(t, path, session.AccessToken), path)
 		}
+	})
+}
+
+func TestProjectMutationRoutesAuthorization(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupProjectRouteTestDB(t)
+	owner := model.User{
+		Username: "project-route-owner-auth", Password: "unused", DisplayName: "Project Route Owner",
+		StudentId: "route-owner-student", Role: common.RoleCommonUser, Status: common.UserStatusEnabled,
+		Group: "default", AuthVersion: 1, AffCode: "project-route-owner-auth-aff",
+	}
+	other := model.User{
+		Username: "project-route-other-auth", Password: "unused", DisplayName: "Project Route Other",
+		Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default",
+		AuthVersion: 1, AffCode: "project-route-other-auth-aff",
+	}
+	admin := model.User{
+		Username: "project-route-admin-auth", Password: "unused", DisplayName: "Project Route Admin",
+		Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default",
+		AuthVersion: 1, AffCode: "project-route-admin-auth-aff",
+	}
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&other).Error)
+	require.NoError(t, db.Create(&admin).Error)
+	category := model.ProjectCategory{Name: "Route Mutation", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	ownerProject := model.Project{
+		OwnerId: owner.Id, CategoryId: category.Id, Title: "Owner Route Project",
+		Summary: "Owner route summary", Description: "Owner route description",
+		PublicationStatus: model.ProjectPublicationStatusDraft,
+		DevelopmentStatus: model.ProjectDevelopmentStatusDeveloping,
+	}
+	require.NoError(t, db.Create(&ownerProject).Error)
+	ownerMutationProject := model.Project{
+		OwnerId: owner.Id, CategoryId: category.Id, Title: "Owner Mutation Project",
+		Summary: "Owner mutation summary", Description: "Owner mutation description",
+		PublicationStatus: model.ProjectPublicationStatusDraft,
+		DevelopmentStatus: model.ProjectDevelopmentStatusDeveloping,
+	}
+	require.NoError(t, db.Create(&ownerMutationProject).Error)
+	ownerSession, err := service.CreateLoginSession(owner.Id, "password", "127.0.0.1", "project-route-owner")
+	require.NoError(t, err)
+	otherSession, err := service.CreateLoginSession(other.Id, "password", "127.0.0.1", "project-route-other")
+	require.NoError(t, err)
+	adminSession, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "project-route-admin")
+	require.NoError(t, err)
+	engine := newAccessTokenScopeTestEngine(t)
+
+	perform := func(method, path string, body any, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		var requestBody []byte
+		var err error
+		if body != nil {
+			requestBody, err = common.Marshal(body)
+			require.NoError(t, err)
+		}
+		request := httptest.NewRequest(method, path, bytes.NewReader(requestBody))
+		request.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		return recorder
+	}
+	decode := func(recorder *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		var response map[string]any
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+		return response
+	}
+	projectBody := func(title string) map[string]any {
+		return map[string]any{
+			"category_id":        category.Id,
+			"title":              title,
+			"summary":            "Route summary",
+			"description":        "Route description",
+			"publication_status": model.ProjectPublicationStatusDraft,
+			"development_status": model.ProjectDevelopmentStatusDeveloping,
+		}
+	}
+
+	t.Run("anonymous", func(t *testing.T) {
+		for _, request := range []struct {
+			method string
+			path   string
+			body   any
+		}{
+			{method: http.MethodGet, path: "/api/projects/mine"},
+			{method: http.MethodPost, path: "/api/projects", body: projectBody("Anonymous Project")},
+			{method: http.MethodPatch, path: "/api/projects/" + strconv.Itoa(ownerProject.Id), body: projectBody("Anonymous Patch")},
+			{method: http.MethodDelete, path: "/api/projects/" + strconv.Itoa(ownerProject.Id)},
+		} {
+			recorder := perform(request.method, request.path, request.body, "")
+			assert.Equal(t, http.StatusUnauthorized, recorder.Code, request.method+" "+request.path)
+		}
+	})
+
+	t.Run("ordinary non-owner", func(t *testing.T) {
+		mine := perform(http.MethodGet, "/api/projects/mine", nil, otherSession.AccessToken)
+		require.Equal(t, http.StatusOK, mine.Code, mine.Body.String())
+		mineResponse := decode(mine)
+		require.Equal(t, true, mineResponse["success"])
+
+		create := perform(http.MethodPost, "/api/projects", projectBody("Other Created Project"), otherSession.AccessToken)
+		require.Equal(t, http.StatusOK, create.Code, create.Body.String())
+		require.Equal(t, true, decode(create)["success"])
+
+		update := perform(http.MethodPatch, "/api/projects/"+strconv.Itoa(ownerProject.Id), projectBody("Forbidden Patch"), otherSession.AccessToken)
+		require.Equal(t, http.StatusOK, update.Code, update.Body.String())
+		updateResponse := decode(update)
+		assert.Equal(t, false, updateResponse["success"])
+		assert.Equal(t, controller.ProjectForbiddenMessage, updateResponse["message_key"])
+
+		deleteResponse := decode(perform(http.MethodDelete, "/api/projects/"+strconv.Itoa(ownerProject.Id), nil, otherSession.AccessToken))
+		assert.Equal(t, false, deleteResponse["success"])
+		assert.Equal(t, controller.ProjectForbiddenMessage, deleteResponse["message_key"])
+	})
+
+	t.Run("owner", func(t *testing.T) {
+		mine := perform(http.MethodGet, "/api/projects/mine", nil, ownerSession.AccessToken)
+		require.Equal(t, http.StatusOK, mine.Code, mine.Body.String())
+		mineResponse := decode(mine)
+		require.Equal(t, true, mineResponse["success"])
+
+		create := perform(http.MethodPost, "/api/projects", projectBody("Owner Created Project"), ownerSession.AccessToken)
+		require.Equal(t, http.StatusOK, create.Code, create.Body.String())
+		createResponse := decode(create)
+		require.Equal(t, true, createResponse["success"])
+
+		update := perform(http.MethodPatch, "/api/projects/"+strconv.Itoa(ownerMutationProject.Id), projectBody("Owner Updated Project"), ownerSession.AccessToken)
+		updateResponse := decode(update)
+		require.Equal(t, true, updateResponse["success"], update.Body.String())
+
+		deleteResponse := decode(perform(http.MethodDelete, "/api/projects/"+strconv.Itoa(ownerMutationProject.Id), nil, ownerSession.AccessToken))
+		assert.Equal(t, true, deleteResponse["success"])
+	})
+
+	t.Run("admin cross-owner", func(t *testing.T) {
+		mine := perform(http.MethodGet, "/api/projects/mine", nil, adminSession.AccessToken)
+		require.Equal(t, http.StatusOK, mine.Code, mine.Body.String())
+		require.Equal(t, true, decode(mine)["success"])
+
+		create := perform(http.MethodPost, "/api/projects", projectBody("Admin Created Project"), adminSession.AccessToken)
+		createResponse := decode(create)
+		require.Equal(t, true, createResponse["success"], create.Body.String())
+
+		update := perform(http.MethodPatch, "/api/projects/"+strconv.Itoa(ownerProject.Id), projectBody("Admin Updated Project"), adminSession.AccessToken)
+		updateResponse := decode(update)
+		require.Equal(t, true, updateResponse["success"], update.Body.String())
+
+		deleteResponse := decode(perform(http.MethodDelete, "/api/projects/"+strconv.Itoa(ownerProject.Id), nil, adminSession.AccessToken))
+		assert.Equal(t, true, deleteResponse["success"])
 	})
 }
 

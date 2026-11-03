@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,13 +57,21 @@ func useProjectMutationServiceTestDBDialect(t *testing.T, dialect, dsn string) *
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxOpenConns(4)
 
 	previous := model.DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 	model.DB = db
+	databaseType := common.DatabaseType(dialect)
+	if dialect == "sqlite" {
+		databaseType = common.DatabaseTypeSQLite
+	}
+	common.SetDatabaseTypes(databaseType, databaseType)
 	t.Cleanup(func() {
 		model.DB = previous
+		common.SetDatabaseTypes(previousMain, previousLog)
 		require.NoError(t, db.Migrator().DropTable(
+			&model.ProjectLike{},
 			&model.ProjectImage{},
 			&model.ProjectMember{},
 			&model.Project{},
@@ -76,6 +86,7 @@ func useProjectMutationServiceTestDBDialect(t *testing.T, dialect, dsn string) *
 		&model.Project{},
 		&model.ProjectMember{},
 		&model.ProjectImage{},
+		&model.ProjectLike{},
 	))
 	return db
 }
@@ -224,6 +235,123 @@ func TestProjectCRUDCreateAndReplaceRelations(t *testing.T) {
 	assert.Zero(t, oldImageCount)
 }
 
+func TestProjectMutationLinkedMemberRules(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+
+	otherLink := validProjectMutationInput(fixture.category.Id)
+	otherLink.Members = []ProjectMemberInput{{
+		UserId: fixture.other.Id,
+		Role:   "Maintainer",
+	}}
+	_, err := CreateProject(fixture.owner.Id, otherLink)
+	assert.ErrorIs(t, err, ErrProjectMemberLinkedUserForbidden)
+
+	negativeLink := validProjectMutationInput(fixture.category.Id)
+	negativeLink.Members = []ProjectMemberInput{{
+		UserId: -1,
+		Name:   "External Member",
+		Role:   "Maintainer",
+	}}
+	_, err = CreateProject(fixture.owner.Id, negativeLink)
+	assert.ErrorIs(t, err, ErrProjectMemberLinkedUserForbidden)
+
+	selfLink := validProjectMutationInput(fixture.category.Id)
+	selfLink.Members = []ProjectMemberInput{{
+		UserId:    fixture.owner.Id,
+		Name:      "Impersonated Name",
+		StudentId: "impersonated-student",
+		Role:      "Owner",
+	}}
+	project, err := CreateProject(fixture.owner.Id, selfLink)
+	require.NoError(t, err)
+	require.Len(t, project.Members, 1)
+	assert.Equal(t, fixture.owner.DisplayName, project.Members[0].Name)
+	assert.Equal(t, fixture.owner.StudentId, project.Members[0].StudentId)
+
+	otherMembers := []ProjectMemberInput{{
+		UserId: fixture.other.Id,
+		Role:   "Maintainer",
+	}}
+	_, err = UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, ProjectUpdateInput{
+		Members: &otherMembers,
+	})
+	assert.ErrorIs(t, err, ErrProjectMemberLinkedUserForbidden)
+}
+
+func TestProjectMutationLinkedUsersLoadedOnce(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	var userQueries atomic.Int32
+	callbackName := "count_project_linked_user_queries"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if strings.HasSuffix(tx.Statement.Table, "users") {
+			userQueries.Add(1)
+		}
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, db.Callback().Query().Remove(callbackName))
+	})
+
+	input := validProjectMutationInput(fixture.category.Id)
+	input.Members = make([]ProjectMemberInput, 5)
+	for i := range input.Members {
+		input.Members[i] = ProjectMemberInput{UserId: fixture.owner.Id, Role: "Maintainer"}
+	}
+	_, err := CreateProject(fixture.owner.Id, input)
+	require.NoError(t, err)
+	// One batch loads linked members and one preload loads the sanitized owner.
+	assert.EqualValues(t, 2, userQueries.Load())
+}
+
+func TestProjectMutationRelationBounds(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+
+	tooManyMembers := validProjectMutationInput(fixture.category.Id)
+	tooManyMembers.Members = make([]ProjectMemberInput, 21)
+	for i := range tooManyMembers.Members {
+		tooManyMembers.Members[i] = ProjectMemberInput{Name: "Member", Role: "Maintainer"}
+	}
+	_, err := CreateProject(fixture.owner.Id, tooManyMembers)
+	assert.ErrorIs(t, err, ErrProjectTooManyMembers)
+
+	tooManyImages := validProjectMutationInput(fixture.category.Id)
+	tooManyImages.Images = make([]ProjectImageInput, 9)
+	for i := range tooManyImages.Images {
+		tooManyImages.Images[i] = ProjectImageInput{Url: "/api/project-images/" + strconv.Itoa(i) + ".png"}
+	}
+	_, err = CreateProject(fixture.owner.Id, tooManyImages)
+	assert.ErrorIs(t, err, ErrProjectTooManyImages)
+}
+
+func TestProjectMutationListEntriesRejectCommas(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ProjectMutationInput)
+	}{
+		{name: "technology", mutate: func(input *ProjectMutationInput) {
+			input.TechStack = []string{"Go,React"}
+		}},
+		{name: "tags", mutate: func(input *ProjectMutationInput) {
+			input.Tags = []string{"tools,ai"}
+		}},
+		{name: "recruiting roles", mutate: func(input *ProjectMutationInput) {
+			input.RecruitingRoles = []string{"Backend,Frontend"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := validProjectMutationInput(fixture.category.Id)
+			tc.mutate(&input)
+			_, err := CreateProject(fixture.owner.Id, input)
+			assert.ErrorIs(t, err, ErrProjectListEntryContainsComma)
+		})
+	}
+}
+
 func TestProjectMutationValidation(t *testing.T) {
 	db := useProjectMutationServiceTestDB(t)
 	fixture := seedProjectMutationServiceFixture(t, db)
@@ -370,6 +498,18 @@ func TestProjectCRUDCategoryAvailability(t *testing.T) {
 	assert.ErrorIs(t, err, ErrProjectCategoryUnavailable)
 }
 
+func TestProjectMutationCreateRejectsNonPositiveCategoryID(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+
+	for _, categoryID := range []int{0, -1} {
+		t.Run(strconv.Itoa(categoryID), func(t *testing.T) {
+			_, err := CreateProject(fixture.owner.Id, validProjectMutationInput(categoryID))
+			assert.ErrorIs(t, err, ErrProjectCategoryInvalidID)
+		})
+	}
+}
+
 func TestProjectMutationUpdateRejectsNonPositiveCategoryID(t *testing.T) {
 	db := useProjectMutationServiceTestDB(t)
 	fixture := seedProjectMutationServiceFixture(t, db)
@@ -394,7 +534,8 @@ func TestProjectMutationOwnershipAndAdminOverride(t *testing.T) {
 
 	_, err = UpdateProject(project.Id, fixture.other.Id, common.RoleCommonUser, fullProjectUpdateInput(validProjectMutationInput(fixture.category.Id)))
 	assert.ErrorIs(t, err, ErrProjectForbidden)
-	assert.ErrorIs(t, DeleteProject(project.Id, fixture.other.Id, common.RoleCommonUser), ErrProjectForbidden)
+	_, err = DeleteProject(project.Id, fixture.other.Id, common.RoleCommonUser)
+	assert.ErrorIs(t, err, ErrProjectForbidden)
 
 	adminUpdate := validProjectMutationInput(fixture.category.Id)
 	adminUpdate.Title = "Admin Updated"
@@ -407,7 +548,8 @@ func TestProjectMutationOwnershipAndAdminOverride(t *testing.T) {
 	ownerUpdate.Title = "Owner Updated"
 	_, err = UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, fullProjectUpdateInput(ownerUpdate))
 	require.NoError(t, err)
-	require.NoError(t, DeleteProject(project.Id, fixture.admin.Id, common.RoleAdminUser))
+	_, err = DeleteProject(project.Id, fixture.admin.Id, common.RoleAdminUser)
+	require.NoError(t, err)
 	assert.ErrorIs(t, db.First(&model.Project{}, project.Id).Error, gorm.ErrRecordNotFound)
 }
 
@@ -429,6 +571,43 @@ func TestProjectMutationStatusOnlyUpdatePreservesFields(t *testing.T) {
 	assert.Equal(t, project.RepositoryUrl, updated.RepositoryUrl)
 	require.Len(t, updated.Members, len(project.Members))
 	require.Len(t, updated.Images, len(project.Images))
+}
+
+func TestProjectMutationPatchPreservesRelationIDs(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	project, err := CreateProject(fixture.owner.Id, validProjectMutationInput(fixture.category.Id))
+	require.NoError(t, err)
+	require.Len(t, project.Members, 1)
+	require.Len(t, project.Images, 1)
+	memberID := project.Members[0].Id
+	imageID := project.Images[0].Id
+
+	title := "Title Only Update"
+	updated, err := UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, ProjectUpdateInput{
+		Title: &title,
+	})
+	require.NoError(t, err)
+	require.Len(t, updated.Members, 1)
+	require.Len(t, updated.Images, 1)
+	assert.Equal(t, memberID, updated.Members[0].Id)
+	assert.Equal(t, imageID, updated.Images[0].Id)
+}
+
+func TestProjectDeleteRemovesLikes(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	project, err := CreateProject(fixture.owner.Id, validProjectMutationInput(fixture.category.Id))
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.ProjectLike{ProjectId: project.Id, UserId: fixture.other.Id}).Error)
+
+	_, err = DeleteProject(project.Id, fixture.owner.Id, common.RoleCommonUser)
+	require.NoError(t, err)
+	var likeCount int64
+	require.NoError(t, db.Unscoped().Model(&model.ProjectLike{}).
+		Where("project_id = ?", project.Id).
+		Count(&likeCount).Error)
+	assert.Zero(t, likeCount)
 }
 
 func TestProjectMutationRollbackOnRelationFailure(t *testing.T) {
@@ -534,6 +713,101 @@ func TestProjectCRUDDatabaseMatrix(t *testing.T) {
 			require.Len(t, updated.Members, 1)
 			require.Len(t, updated.Images, 1)
 			assert.Contains(t, updated.SearchText, "matrix updated")
+		})
+	}
+}
+
+func TestProjectCategoryLockConcurrentDisableAndDelete(t *testing.T) {
+	for _, tc := range []struct {
+		dialect string
+		env     string
+	}{
+		{dialect: "mysql", env: "TEST_MYSQL_DSN"},
+		{dialect: "postgres", env: "TEST_POSTGRES_DSN"},
+	} {
+		t.Run(tc.dialect, func(t *testing.T) {
+			dsn := strings.TrimSpace(os.Getenv(tc.env))
+			if dsn == "" {
+				t.Skip(tc.env + " is not configured")
+			}
+			for _, operation := range []string{"update", "create"} {
+				for _, action := range []string{"disable", "delete"} {
+					t.Run(operation+"/"+action, func(t *testing.T) {
+						db := useProjectMutationServiceTestDBDialect(t, tc.dialect, dsn)
+						fixture := seedProjectMutationServiceFixture(t, db)
+						project, err := CreateProject(fixture.owner.Id, validProjectMutationInput(fixture.category.Id))
+						require.NoError(t, err)
+						targetCategory := model.ProjectCategory{Name: "Concurrent " + operation + " " + action, Enabled: true}
+						require.NoError(t, db.Create(&targetCategory).Error)
+
+						locked := make(chan struct{})
+						resume := make(chan struct{})
+						var once sync.Once
+						callbackName := "project_category_lock_" + operation + "_" + action
+						require.NoError(t, db.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+							if !strings.HasSuffix(tx.Statement.Table, "project_categories") {
+								return
+							}
+							if _, ok := tx.Statement.Dest.(*model.ProjectCategory); !ok {
+								return
+							}
+							once.Do(func() {
+								close(locked)
+								<-resume
+							})
+						}))
+						t.Cleanup(func() {
+							require.NoError(t, db.Callback().Query().Remove(callbackName))
+						})
+
+						serviceDone := make(chan error, 1)
+						go func() {
+							if operation == "create" {
+								input := validProjectMutationInput(targetCategory.Id)
+								_, serviceErr := CreateProject(fixture.owner.Id, input)
+								serviceDone <- serviceErr
+								return
+							}
+							_, serviceErr := UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, ProjectUpdateInput{
+								CategoryId: &targetCategory.Id,
+							})
+							serviceDone <- serviceErr
+						}()
+						select {
+						case <-locked:
+						case <-time.After(10 * time.Second):
+							t.Fatal("category lock callback did not run")
+						}
+
+						concurrentDone := make(chan error, 1)
+						go func() {
+							if action == "disable" {
+								concurrentDone <- db.Model(&model.ProjectCategory{}).
+									Where("id = ?", targetCategory.Id).
+									UpdateColumn("enabled", false).Error
+								return
+							}
+							concurrentDone <- model.DeleteProjectCategory(targetCategory.Id)
+						}()
+						select {
+						case err := <-concurrentDone:
+							close(resume)
+							<-serviceDone
+							t.Fatalf("concurrent %s completed before project %s released its category lock: %v", action, operation, err)
+						case <-time.After(300 * time.Millisecond):
+						}
+
+						close(resume)
+						require.NoError(t, <-serviceDone)
+						concurrentErr := <-concurrentDone
+						if action == "disable" {
+							require.NoError(t, concurrentErr)
+						} else {
+							assert.ErrorIs(t, concurrentErr, model.ErrProjectCategoryInUse)
+						}
+					})
+				}
+			}
 		})
 	}
 }

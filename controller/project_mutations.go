@@ -13,27 +13,31 @@ import (
 )
 
 const (
-	ProjectInvalidRequestMessage           = "Invalid project request"
-	ProjectTitleRequiredMessage            = "Project title is required"
-	ProjectTitleTooLongMessage             = "Project title is too long"
-	ProjectSummaryRequiredMessage          = "Project summary is required"
-	ProjectSummaryTooLongMessage           = "Project summary is too long"
-	ProjectDescriptionTooLongMessage       = "Project description is too long"
-	ProjectSearchTextTooLongMessage        = "Project search text is too long"
-	ProjectTechStackKeyTooLongMessage      = "Project technology stack is too long"
-	ProjectTagsKeyTooLongMessage           = "Project tags are too long"
-	ProjectInvalidURLMessage               = "Project URLs must use http or https"
-	ProjectInvalidPublicationStatusMessage = "Invalid project publication status"
-	ProjectInvalidDevelopmentStatusMessage = "Invalid project development status"
-	ProjectCategoryUnavailableMessage      = "Project category is unavailable"
-	ProjectMemberNameRequiredMessage       = "Project member name is required"
-	ProjectMemberNameTooLongMessage        = "Project member name is too long"
-	ProjectMemberRoleRequiredMessage       = "Project member role is required"
-	ProjectMemberRoleTooLongMessage        = "Project member role is too long"
-	ProjectMemberStudentTooLongMessage     = "Project member student ID is too long"
-	ProjectMemberUserNotFoundMessage       = "Project member user not found"
-	ProjectImageURLRequiredMessage         = "Project image URL is required"
-	ProjectForbiddenMessage                = "You do not have permission to modify this project"
+	ProjectInvalidRequestMessage            = "Invalid project request"
+	ProjectTitleRequiredMessage             = "Project title is required"
+	ProjectTitleTooLongMessage              = "Project title is too long"
+	ProjectSummaryRequiredMessage           = "Project summary is required"
+	ProjectSummaryTooLongMessage            = "Project summary is too long"
+	ProjectDescriptionTooLongMessage        = "Project description is too long"
+	ProjectSearchTextTooLongMessage         = "Project search text is too long"
+	ProjectTechStackKeyTooLongMessage       = "Project technology stack is too long"
+	ProjectTagsKeyTooLongMessage            = "Project tags are too long"
+	ProjectInvalidURLMessage                = "Project URLs must use http or https"
+	ProjectInvalidPublicationStatusMessage  = "Invalid project publication status"
+	ProjectInvalidDevelopmentStatusMessage  = "Invalid project development status"
+	ProjectCategoryUnavailableMessage       = "Project category is unavailable"
+	ProjectMemberNameRequiredMessage        = "Project member name is required"
+	ProjectMemberNameTooLongMessage         = "Project member name is too long"
+	ProjectMemberRoleRequiredMessage        = "Project member role is required"
+	ProjectMemberRoleTooLongMessage         = "Project member role is too long"
+	ProjectMemberStudentTooLongMessage      = "Project member student ID is too long"
+	ProjectMemberUserNotFoundMessage        = "Project member user not found"
+	ProjectMemberLinkedUserForbiddenMessage = "Project members may only link the project owner"
+	ProjectTooManyMembersMessage            = "A project can have at most 20 members"
+	ProjectImageURLRequiredMessage          = "Project image URL is required"
+	ProjectTooManyImagesMessage             = "A project can have at most 8 images"
+	ProjectListEntryContainsCommaMessage    = "Project list entries must not contain commas"
+	ProjectForbiddenMessage                 = "You do not have permission to modify this project"
 )
 
 type projectMutationMemberRequest struct {
@@ -74,7 +78,6 @@ type ownedProjectMemberResponse struct {
 	Id         int    `json:"id"`
 	UserId     int    `json:"user_id,omitempty"`
 	Name       string `json:"name"`
-	StudentId  string `json:"student_id,omitempty"`
 	Role       string `json:"role"`
 	AvatarUrl  string `json:"avatar_url,omitempty"`
 	ProfileUrl string `json:"profile_url,omitempty"`
@@ -109,6 +112,7 @@ type ownedProjectResponse struct {
 	CreatedAt         int64                          `json:"created_at"`
 	UpdatedAt         int64                          `json:"updated_at"`
 	Category          *publicProjectCategory         `json:"category,omitempty"`
+	Owner             *publicProjectOwner            `json:"owner,omitempty"`
 	Members           []ownedProjectMemberResponse   `json:"members,omitempty"`
 	Images            []ownedProjectImageResponse    `json:"images,omitempty"`
 }
@@ -163,6 +167,12 @@ func UpdateProject(c *gin.Context) {
 		writeProjectMutationError(c, err)
 		return
 	}
+	if c.GetInt("role") >= common.RoleAdminUser && c.GetInt("id") != project.OwnerId {
+		recordManageAuditFor(c, project.OwnerId, "project.admin_update", map[string]any{
+			"project_id": project.Id,
+			"title":      project.Title,
+		})
+	}
 	common.ApiSuccess(c, toOwnedProjectResponse(project))
 }
 
@@ -171,9 +181,16 @@ func DeleteProject(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := service.DeleteProject(projectID, c.GetInt("id"), c.GetInt("role")); err != nil {
+	project, err := service.DeleteProject(projectID, c.GetInt("id"), c.GetInt("role"))
+	if err != nil {
 		writeProjectMutationError(c, err)
 		return
+	}
+	if c.GetInt("role") >= common.RoleAdminUser && c.GetInt("id") != project.OwnerId {
+		recordManageAuditFor(c, project.OwnerId, "project.admin_delete", map[string]any{
+			"project_id": project.Id,
+			"title":      project.Title,
+		})
 	}
 	common.ApiSuccess(c, nil)
 }
@@ -322,6 +339,12 @@ func toOwnedProjectResponse(project *model.Project) ownedProjectResponse {
 		category := toPublicProjectCategory(project.Category)
 		result.Category = &category
 	}
+	if project.Owner.Id > 0 {
+		result.Owner = &publicProjectOwner{
+			Id:          project.Owner.Id,
+			DisplayName: project.Owner.DisplayName,
+		}
+	}
 	if len(project.Members) > 0 {
 		result.Members = make([]ownedProjectMemberResponse, 0, len(project.Members))
 		for _, member := range project.Members {
@@ -329,7 +352,6 @@ func toOwnedProjectResponse(project *model.Project) ownedProjectResponse {
 				Id:         member.Id,
 				UserId:     member.UserId,
 				Name:       member.Name,
-				StudentId:  member.StudentId,
 				Role:       member.Role,
 				AvatarUrl:  member.AvatarUrl,
 				ProfileUrl: member.ProfileUrl,
@@ -392,8 +414,16 @@ func writeProjectMutationError(c *gin.Context, err error) {
 		common.ApiErrorT(c, ProjectMemberStudentTooLongMessage)
 	case errors.Is(err, service.ErrProjectMemberUserNotFound):
 		common.ApiErrorT(c, ProjectMemberUserNotFoundMessage)
+	case errors.Is(err, service.ErrProjectMemberLinkedUserForbidden):
+		common.ApiErrorT(c, ProjectMemberLinkedUserForbiddenMessage)
+	case errors.Is(err, service.ErrProjectTooManyMembers):
+		common.ApiErrorT(c, ProjectTooManyMembersMessage)
 	case errors.Is(err, service.ErrProjectImageURLRequired):
 		common.ApiErrorT(c, ProjectImageURLRequiredMessage)
+	case errors.Is(err, service.ErrProjectTooManyImages):
+		common.ApiErrorT(c, ProjectTooManyImagesMessage)
+	case errors.Is(err, service.ErrProjectListEntryContainsComma):
+		common.ApiErrorT(c, ProjectListEntryContainsCommaMessage)
 	case errors.Is(err, service.ErrProjectForbidden):
 		common.ApiErrorT(c, ProjectForbiddenMessage)
 	case errors.Is(err, gorm.ErrRecordNotFound):

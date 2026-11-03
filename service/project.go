@@ -19,27 +19,33 @@ const (
 	projectMemberMaxRunes  = 80
 	projectStudentMaxRunes = 64
 	projectURLMaxBytes     = 1024
+	projectMembersMaxCount = 20
+	projectImagesMaxCount  = 8
 )
 
 var (
-	ErrProjectTitleRequired            = errors.New("project title is required")
-	ErrProjectTitleTooLong             = errors.New("project title is too long")
-	ErrProjectSummaryRequired          = errors.New("project summary is required")
-	ErrProjectSummaryTooLong           = errors.New("project summary is too long")
-	ErrProjectInvalidURL               = errors.New("project url must use http or https")
-	ErrProjectInvalidPublicationStatus = errors.New("invalid project publication status")
-	ErrProjectInvalidDevelopmentStatus = errors.New("invalid project development status")
-	ErrProjectCategoryInvalidID        = errors.New("invalid project category id")
-	ErrProjectCategoryNotFound         = errors.New("project category not found")
-	ErrProjectCategoryUnavailable      = errors.New("project category is unavailable")
-	ErrProjectMemberNameRequired       = errors.New("project member name is required")
-	ErrProjectMemberNameTooLong        = errors.New("project member name is too long")
-	ErrProjectMemberRoleRequired       = errors.New("project member role is required")
-	ErrProjectMemberRoleTooLong        = errors.New("project member role is too long")
-	ErrProjectMemberStudentTooLong     = errors.New("project member student id is too long")
-	ErrProjectMemberUserNotFound       = errors.New("project member user not found")
-	ErrProjectImageURLRequired         = errors.New("project image url is required")
-	ErrProjectForbidden                = errors.New("project operation forbidden")
+	ErrProjectTitleRequired             = errors.New("project title is required")
+	ErrProjectTitleTooLong              = errors.New("project title is too long")
+	ErrProjectSummaryRequired           = errors.New("project summary is required")
+	ErrProjectSummaryTooLong            = errors.New("project summary is too long")
+	ErrProjectInvalidURL                = errors.New("project url must use http or https")
+	ErrProjectInvalidPublicationStatus  = errors.New("invalid project publication status")
+	ErrProjectInvalidDevelopmentStatus  = errors.New("invalid project development status")
+	ErrProjectCategoryInvalidID         = errors.New("invalid project category id")
+	ErrProjectCategoryNotFound          = errors.New("project category not found")
+	ErrProjectCategoryUnavailable       = errors.New("project category is unavailable")
+	ErrProjectMemberNameRequired        = errors.New("project member name is required")
+	ErrProjectMemberNameTooLong         = errors.New("project member name is too long")
+	ErrProjectMemberRoleRequired        = errors.New("project member role is required")
+	ErrProjectMemberRoleTooLong         = errors.New("project member role is too long")
+	ErrProjectMemberStudentTooLong      = errors.New("project member student id is too long")
+	ErrProjectMemberUserNotFound        = errors.New("project member user not found")
+	ErrProjectMemberLinkedUserForbidden = errors.New("project members may only link the project owner")
+	ErrProjectTooManyMembers            = errors.New("project has too many members")
+	ErrProjectImageURLRequired          = errors.New("project image url is required")
+	ErrProjectTooManyImages             = errors.New("project has too many images")
+	ErrProjectListEntryContainsComma    = errors.New("project list entry contains a comma")
+	ErrProjectForbidden                 = errors.New("project operation forbidden")
 )
 
 type ProjectMemberInput struct {
@@ -101,7 +107,7 @@ func CreateProject(ownerID int, input ProjectMutationInput) (*model.Project, err
 		if err := normalizeProjectMutationInput(tx, &input, nil); err != nil {
 			return err
 		}
-		members, err := buildProjectMembers(tx, input.Members)
+		members, err := buildProjectMembers(tx, ownerID, input.Members)
 		if err != nil {
 			return err
 		}
@@ -142,21 +148,35 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 		if err := normalizeProjectMutationInput(tx, &input, &project); err != nil {
 			return err
 		}
-		members, err := projectMembersForUpdate(tx, project.Id, patch.Members, input.Members)
-		if err != nil {
-			return err
+		var members []model.ProjectMember
+		var err error
+		if patch.Members != nil {
+			members, err = buildProjectMembers(tx, project.OwnerId, *patch.Members)
+			if err != nil {
+				return err
+			}
 		}
-		images, err := projectImagesForUpdate(tx, project.Id, patch.Images)
-		if err != nil {
-			return err
+		var images []model.ProjectImage
+		if patch.Images != nil {
+			images, err = buildProjectImages(*patch.Images)
+			if err != nil {
+				return err
+			}
 		}
 
 		applyProjectMutation(&project, input)
 		if err := tx.Omit(clause.Associations).Save(&project).Error; err != nil {
 			return err
 		}
-		if err := replaceProjectRelations(tx, project.Id, members, images); err != nil {
-			return err
+		if patch.Members != nil {
+			if err := replaceProjectMembers(tx, project.Id, members); err != nil {
+				return err
+			}
+		}
+		if patch.Images != nil {
+			if err := replaceProjectImages(tx, project.Id, images); err != nil {
+				return err
+			}
 		}
 		return loadProjectMutationResult(tx, project.Id, &project)
 	})
@@ -166,9 +186,9 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 	return &project, nil
 }
 
-func DeleteProject(projectID, actorID, actorRole int) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		var project model.Project
+func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
+	var project model.Project
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.LockProjectForUpdate(tx).First(&project, projectID).Error; err != nil {
 			return err
 		}
@@ -181,8 +201,15 @@ func DeleteProject(projectID, actorID, actorRole int) error {
 		if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectImage{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectLike{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&project).Error
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &project, nil
 }
 
 func ListOwnedProjects(ownerID, page, pageSize int) ([]model.Project, int64, error) {
@@ -203,6 +230,9 @@ func ListOwnedProjects(ownerID, page, pageSize int) ([]model.Project, int64, err
 	}
 	var projects []model.Project
 	err := query.
+		Preload("Owner", func(db *gorm.DB) *gorm.DB {
+			return db.Select("id", "display_name")
+		}).
 		Preload("Category").
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
 			return db.Order("sort_order ASC, id ASC")
@@ -260,9 +290,19 @@ func normalizeProjectMutationInput(tx *gorm.DB, input *ProjectMutationInput, exi
 		}
 	}
 
-	input.TechStack = normalizeProjectList(input.TechStack)
-	input.Tags = normalizeProjectList(input.Tags)
-	input.RecruitingRoles = normalizeProjectList(input.RecruitingRoles)
+	var err error
+	input.TechStack, err = normalizeProjectList(input.TechStack)
+	if err != nil {
+		return err
+	}
+	input.Tags, err = normalizeProjectList(input.Tags)
+	if err != nil {
+		return err
+	}
+	input.RecruitingRoles, err = normalizeProjectList(input.RecruitingRoles)
+	if err != nil {
+		return err
+	}
 	if input.TechStack == nil && existing != nil {
 		input.TechStack = stringsToProjectList(existing.TechStack)
 	}
@@ -306,7 +346,7 @@ func normalizeProjectMutationInput(tx *gorm.DB, input *ProjectMutationInput, exi
 
 	if input.CategoryId <= 0 {
 		if existing == nil {
-			return ErrProjectCategoryNotFound
+			return ErrProjectCategoryInvalidID
 		}
 		input.CategoryId = existing.CategoryId
 	}
@@ -315,7 +355,7 @@ func normalizeProjectMutationInput(tx *gorm.DB, input *ProjectMutationInput, exi
 	// select one that is enabled.
 	if existing == nil || input.CategoryId != existing.CategoryId {
 		var category model.ProjectCategory
-		if err := tx.First(&category, input.CategoryId).Error; err != nil {
+		if err := model.LockProjectCategoryForUpdate(tx).First(&category, input.CategoryId).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrProjectCategoryNotFound
 			}
@@ -356,13 +396,16 @@ func validProjectAssetURL(value string) bool {
 	return validProjectExternalURL(value)
 }
 
-func normalizeProjectList(values []string) []string {
+func normalizeProjectList(values []string) ([]string, error) {
 	if values == nil {
-		return nil
+		return nil, nil
 	}
 	result := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
+		if strings.Contains(value, ",") {
+			return nil, ErrProjectListEntryContainsComma
+		}
 		value = strings.Join(strings.Fields(value), " ")
 		if value == "" {
 			continue
@@ -374,7 +417,7 @@ func normalizeProjectList(values []string) []string {
 		seen[key] = struct{}{}
 		result = append(result, value)
 	}
-	return result
+	return result, nil
 }
 
 func stringsToProjectList(value string) []string {
@@ -384,29 +427,54 @@ func stringsToProjectList(value string) []string {
 	return strings.Split(value, ",")
 }
 
-func buildProjectMembers(tx *gorm.DB, inputs []ProjectMemberInput) ([]model.ProjectMember, error) {
+func buildProjectMembers(tx *gorm.DB, ownerID int, inputs []ProjectMemberInput) ([]model.ProjectMember, error) {
+	if len(inputs) > projectMembersMaxCount {
+		return nil, ErrProjectTooManyMembers
+	}
+	linkedUserIDs := make([]int, 0, 1)
+	seenLinkedUsers := make(map[int]struct{}, 1)
+	for _, input := range inputs {
+		if input.UserId < 0 {
+			return nil, ErrProjectMemberLinkedUserForbidden
+		}
+		if input.UserId == 0 {
+			continue
+		}
+		if input.UserId != ownerID {
+			return nil, ErrProjectMemberLinkedUserForbidden
+		}
+		if _, exists := seenLinkedUsers[input.UserId]; !exists {
+			seenLinkedUsers[input.UserId] = struct{}{}
+			linkedUserIDs = append(linkedUserIDs, input.UserId)
+		}
+	}
+
+	linkedUsers := make(map[int]model.User, len(linkedUserIDs))
+	if len(linkedUserIDs) > 0 {
+		var users []model.User
+		if err := tx.Select("id", "username", "display_name", "student_id").
+			Where("id IN ?", linkedUserIDs).
+			Find(&users).Error; err != nil {
+			return nil, err
+		}
+		for _, user := range users {
+			linkedUsers[user.Id] = user
+		}
+		if len(linkedUsers) != len(linkedUserIDs) {
+			return nil, ErrProjectMemberUserNotFound
+		}
+	}
+
 	members := make([]model.ProjectMember, 0, len(inputs))
 	for i := range inputs {
 		input := inputs[i]
 		if input.UserId > 0 {
-			var user model.User
-			err := tx.Select("id", "username", "display_name", "student_id").
-				First(&user, input.UserId).Error
-			if err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil, ErrProjectMemberUserNotFound
-				}
-				return nil, err
-			}
+			user := linkedUsers[input.UserId]
+			input.Name = user.DisplayName
 			if strings.TrimSpace(input.Name) == "" {
-				input.Name = user.DisplayName
-			}
-			if input.Name == "" {
 				input.Name = user.Username
 			}
-			if strings.TrimSpace(input.StudentId) == "" {
-				input.StudentId = user.StudentId
-			}
+			input.StudentId = user.StudentId
 		}
 
 		input.Name = strings.TrimSpace(input.Name)
@@ -448,33 +516,10 @@ func buildProjectMembers(tx *gorm.DB, inputs []ProjectMemberInput) ([]model.Proj
 	return members, nil
 }
 
-func projectMembersForUpdate(tx *gorm.DB, projectID int, patch *[]ProjectMemberInput, inputs []ProjectMemberInput) ([]model.ProjectMember, error) {
-	if patch != nil {
-		return buildProjectMembers(tx, *patch)
-	}
-	var members []model.ProjectMember
-	if err := tx.Where("project_id = ?", projectID).
-		Order("sort_order ASC, id ASC").
-		Find(&members).Error; err != nil {
-		return nil, err
-	}
-	return members, nil
-}
-
-func projectImagesForUpdate(tx *gorm.DB, projectID int, patch *[]ProjectImageInput) ([]model.ProjectImage, error) {
-	if patch != nil {
-		return buildProjectImages(*patch)
-	}
-	var images []model.ProjectImage
-	if err := tx.Where("project_id = ?", projectID).
-		Order("sort_order ASC, id ASC").
-		Find(&images).Error; err != nil {
-		return nil, err
-	}
-	return images, nil
-}
-
 func buildProjectImages(inputs []ProjectImageInput) ([]model.ProjectImage, error) {
+	if len(inputs) > projectImagesMaxCount {
+		return nil, ErrProjectTooManyImages
+	}
 	images := make([]model.ProjectImage, 0, len(inputs))
 	for i := range inputs {
 		input := inputs[i]
@@ -609,18 +654,25 @@ func createProjectRelations(tx *gorm.DB, projectID int, members []model.ProjectM
 	return nil
 }
 
-func replaceProjectRelations(tx *gorm.DB, projectID int, members []model.ProjectMember, images []model.ProjectImage) error {
+func replaceProjectMembers(tx *gorm.DB, projectID int, members []model.ProjectMember) error {
 	if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectMember{}).Error; err != nil {
 		return err
 	}
+	return createProjectRelations(tx, projectID, members, nil)
+}
+
+func replaceProjectImages(tx *gorm.DB, projectID int, images []model.ProjectImage) error {
 	if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectImage{}).Error; err != nil {
 		return err
 	}
-	return createProjectRelations(tx, projectID, members, images)
+	return createProjectRelations(tx, projectID, nil, images)
 }
 
 func loadProjectMutationResult(tx *gorm.DB, projectID int, project *model.Project) error {
 	return tx.
+		Preload("Owner", func(db *gorm.DB) *gorm.DB {
+			return db.Select("id", "display_name")
+		}).
 		Preload("Category").
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
 			return db.Order("sort_order ASC, id ASC")
