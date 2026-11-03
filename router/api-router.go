@@ -321,6 +321,14 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
+		projectAdminRoute := apiRouter.Group("/project/admin")
+		projectAdminRoute.Use(middleware.AdminAuth())
+		{
+			projectAdminRoute.GET("/categories", controller.GetProjectCategories)
+			projectAdminRoute.POST("/categories", controller.CreateProjectCategory)
+			projectAdminRoute.PUT("/categories/:id", controller.UpdateProjectCategory)
+			projectAdminRoute.DELETE("/categories/:id", controller.DeleteProjectCategory)
+		}
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)

@@ -234,6 +234,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/redemption/:id":     accessTokenScopeRule("redemption:write"),
 
 	// router/api-router.go: /api/audit, /api/log, /api/data
+	"GET /api/project/admin/categories":         accessTokenSessionRule,
+	"POST /api/project/admin/categories":        accessTokenSessionRule,
+	"PUT /api/project/admin/categories/:id":     accessTokenSessionRule,
+	"DELETE /api/project/admin/categories/:id":  accessTokenSessionRule,
 	"GET /api/audit/self":                       accessTokenScopeRule("usage:read"),
 	"GET /api/log/":                             accessTokenScopeRule("log:read"),
 	"GET /api/log/stat":                         accessTokenScopeRule("log:read"),
