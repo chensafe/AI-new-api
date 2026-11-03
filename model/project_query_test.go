@@ -612,7 +612,8 @@ func TestProjectPublicDescriptionBudgetMatrix(t *testing.T) {
 				Title:             "Too Large Search",
 				Summary:           "Search budget boundary",
 				Description:       "Valid description",
-				TechStack:         strings.Repeat("a", ProjectSearchTextMaxBytes),
+				TechStack:         strings.Repeat("a", 40*1024),
+				Tags:              strings.Repeat("b", 40*1024),
 				PublicationStatus: ProjectPublicationStatusPublished,
 				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
 			}
@@ -620,10 +621,51 @@ func TestProjectPublicDescriptionBudgetMatrix(t *testing.T) {
 
 			updateSearchErr := db.Model(&Project{}).
 				Where("id = ?", valid.Id).
-				Update("tech_stack", strings.Repeat("b", ProjectSearchTextMaxBytes)).Error
+				Updates(map[string]any{
+					"tech_stack": strings.Repeat("a", 40*1024),
+					"tags":       strings.Repeat("b", 40*1024),
+				}).Error
 			assert.ErrorIs(t, updateSearchErr, ErrProjectSearchTextTooLong)
 			require.NoError(t, db.First(&stored, valid.Id).Error)
 			assert.Empty(t, stored.TechStack)
+			assert.Empty(t, stored.Tags)
+
+			tooLargeTechStackKey := Project{
+				OwnerId:           owner.Id,
+				CategoryId:        category.Id,
+				Title:             "Too Large Tech Stack Key",
+				Summary:           "Key budget boundary",
+				Description:       "Valid description",
+				TechStack:         strings.Repeat("c", ProjectTechStackKeyMaxBytes-1),
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+			}
+			assert.ErrorIs(t, db.Create(&tooLargeTechStackKey).Error, ErrProjectTechStackKeyTooLong)
+
+			tooLargeTagsKey := Project{
+				OwnerId:           owner.Id,
+				CategoryId:        category.Id,
+				Title:             "Too Large Tags Key",
+				Summary:           "Key budget boundary",
+				Description:       "Valid description",
+				Tags:              strings.Repeat("d", ProjectTagsKeyMaxBytes-1),
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+			}
+			assert.ErrorIs(t, db.Create(&tooLargeTagsKey).Error, ErrProjectTagsKeyTooLong)
+
+			updateTechStackKeyErr := db.Model(&Project{}).
+				Where("id = ?", valid.Id).
+				Update("tech_stack", strings.Repeat("e", ProjectTechStackKeyMaxBytes-1)).Error
+			assert.ErrorIs(t, updateTechStackKeyErr, ErrProjectTechStackKeyTooLong)
+
+			updateTagsKeyErr := db.Model(&Project{}).
+				Where("id = ?", valid.Id).
+				Update("tags", strings.Repeat("f", ProjectTagsKeyMaxBytes-1)).Error
+			assert.ErrorIs(t, updateTagsKeyErr, ErrProjectTagsKeyTooLong)
+			require.NoError(t, db.First(&stored, valid.Id).Error)
+			assert.Empty(t, stored.TechStack)
+			assert.Empty(t, stored.Tags)
 		})
 	}
 }
@@ -668,6 +710,59 @@ func TestProjectPublicLegacyBudgetMigrationMatrix(t *testing.T) {
 			}
 			require.NoError(t, db.Create(&largeListFields).Error)
 
+			keyCases := []struct {
+				name     string
+				maxBytes int
+				field    string
+				project  legacyProjectSearchProject
+			}{
+				{
+					name:     "tech stack key exact boundary",
+					maxBytes: ProjectTechStackKeyMaxBytes,
+					field:    "tech_stack",
+					project:  legacyProjectSearchProject{TechStack: strings.Repeat("a", ProjectTechStackKeyMaxBytes-2)},
+				},
+				{
+					name:     "tech stack key one byte over",
+					maxBytes: ProjectTechStackKeyMaxBytes,
+					field:    "tech_stack",
+					project:  legacyProjectSearchProject{TechStack: strings.Repeat("b", ProjectTechStackKeyMaxBytes-1)},
+				},
+				{
+					name:     "tech stack key UTF-8 boundary",
+					maxBytes: ProjectTechStackKeyMaxBytes,
+					field:    "tech_stack",
+					project:  legacyProjectSearchProject{TechStack: strings.Repeat("c", ProjectTechStackKeyMaxBytes-3) + "中"},
+				},
+				{
+					name:     "tags key exact boundary",
+					maxBytes: ProjectTagsKeyMaxBytes,
+					field:    "tags",
+					project:  legacyProjectSearchProject{Tags: strings.Repeat("d", ProjectTagsKeyMaxBytes-2)},
+				},
+				{
+					name:     "tags key one byte over",
+					maxBytes: ProjectTagsKeyMaxBytes,
+					field:    "tags",
+					project:  legacyProjectSearchProject{Tags: strings.Repeat("e", ProjectTagsKeyMaxBytes-1)},
+				},
+				{
+					name:     "tags key UTF-8 boundary",
+					maxBytes: ProjectTagsKeyMaxBytes,
+					field:    "tags",
+					project:  legacyProjectSearchProject{Tags: strings.Repeat("f", ProjectTagsKeyMaxBytes-3) + "中"},
+				},
+			}
+			for i := range keyCases {
+				keyCases[i].project.OwnerId = 1
+				keyCases[i].project.CategoryId = 1
+				keyCases[i].project.Title = keyCases[i].name
+				keyCases[i].project.Description = "Stored description remains unchanged"
+				keyCases[i].project.PublicationStatus = ProjectPublicationStatusPublished
+				keyCases[i].project.DevelopmentStatus = ProjectDevelopmentStatusMaintained
+				require.NoError(t, db.Create(&keyCases[i].project).Error)
+			}
+
 			require.NoError(t, migrateProjectSearchFields(db))
 			require.NoError(t, migrateProjectSearchFields(db))
 
@@ -685,6 +780,33 @@ func TestProjectPublicLegacyBudgetMigrationMatrix(t *testing.T) {
 			assert.Greater(t, len([]byte(migratedLists.SearchText)), ProjectSearchTextMaxBytes-utf8.UTFMax)
 			assert.True(t, utf8.ValidString(migratedLists.SearchText))
 
+			keyStable := make(map[string]string, len(keyCases))
+			for _, keyCase := range keyCases {
+				var migrated Project
+				require.NoError(t, db.Unscoped().First(&migrated, keyCase.project.Id).Error)
+				actual := migrated.TechStackKey
+				if keyCase.field == "tags" {
+					actual = migrated.TagsKey
+					assert.Equal(t, keyCase.project.Tags, migrated.Tags)
+				} else {
+					assert.Equal(t, keyCase.project.TechStack, migrated.TechStack)
+				}
+				assert.LessOrEqual(t, len([]byte(actual)), keyCase.maxBytes)
+				assert.True(t, utf8.ValidString(actual))
+				assert.True(t, strings.HasPrefix(actual, ","))
+				assert.True(t, strings.HasSuffix(actual, ","))
+				if strings.Contains(keyCase.name, "exact boundary") {
+					assert.Len(t, actual, keyCase.maxBytes)
+				}
+				if strings.Contains(keyCase.name, "one byte over") {
+					assert.Len(t, actual, keyCase.maxBytes)
+				}
+				if strings.Contains(keyCase.name, "UTF-8 boundary") {
+					assert.Greater(t, len([]byte(actual)), keyCase.maxBytes-utf8.UTFMax)
+				}
+				keyStable[keyCase.name] = actual
+			}
+
 			descriptionStable := migratedDescription.SearchText
 			listsStable := migratedLists.SearchText
 			require.NoError(t, migrateProjectSearchFields(db))
@@ -692,6 +814,15 @@ func TestProjectPublicLegacyBudgetMigrationMatrix(t *testing.T) {
 			require.NoError(t, db.Unscoped().First(&migratedLists, largeListFields.Id).Error)
 			assert.Equal(t, descriptionStable, migratedDescription.SearchText)
 			assert.Equal(t, listsStable, migratedLists.SearchText)
+			for _, keyCase := range keyCases {
+				var migrated Project
+				require.NoError(t, db.Unscoped().First(&migrated, keyCase.project.Id).Error)
+				actual := migrated.TechStackKey
+				if keyCase.field == "tags" {
+					actual = migrated.TagsKey
+				}
+				assert.Equal(t, keyStable[keyCase.name], actual)
+			}
 		})
 	}
 }

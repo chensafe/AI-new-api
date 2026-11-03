@@ -7,13 +7,17 @@ import (
 )
 
 const (
-	ProjectDescriptionMaxBytes = 32 * 1024
-	ProjectSearchTextMaxBytes  = 64*1024 - 1
+	ProjectDescriptionMaxBytes  = 32 * 1024
+	ProjectSearchTextMaxBytes   = 64*1024 - 1
+	ProjectTechStackKeyMaxBytes = 64*1024 - 1
+	ProjectTagsKeyMaxBytes      = 64*1024 - 1
 )
 
 var (
-	ErrProjectDescriptionTooLong = errors.New("project description is too long")
-	ErrProjectSearchTextTooLong  = errors.New("project search text is too long")
+	ErrProjectDescriptionTooLong  = errors.New("project description is too long")
+	ErrProjectSearchTextTooLong   = errors.New("project search text is too long")
+	ErrProjectTechStackKeyTooLong = errors.New("project tech stack key is too long")
+	ErrProjectTagsKeyTooLong      = errors.New("project tags key is too long")
 )
 
 type ProjectPublicationStatus string

@@ -78,6 +78,12 @@ func (project *Project) refreshAndValidateSearchFields() error {
 		return ErrProjectDescriptionTooLong
 	}
 	project.refreshSearchFields()
+	if len([]byte(project.TechStackKey)) > ProjectTechStackKeyMaxBytes {
+		return ErrProjectTechStackKeyTooLong
+	}
+	if len([]byte(project.TagsKey)) > ProjectTagsKeyMaxBytes {
+		return ErrProjectTagsKeyTooLong
+	}
 	if len([]byte(project.SearchText)) > ProjectSearchTextMaxBytes {
 		return ErrProjectSearchTextTooLong
 	}
@@ -475,29 +481,47 @@ func migrateProjectSearchFields(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		for i := range projects {
 			project := &projects[i]
-			searchText, techStackKey, tagsKey, fullSearchTextBytes := projectMigrationSearchFields(project)
-			if project.SearchText == searchText &&
-				project.TechStackKey == techStackKey &&
-				project.TagsKey == tagsKey {
+			fields := projectMigrationSearchFields(project)
+			if project.SearchText == fields.searchText &&
+				project.TechStackKey == fields.techStackKey &&
+				project.TagsKey == fields.tagsKey {
 				continue
 			}
 			if len([]byte(project.Description)) > ProjectDescriptionMaxBytes ||
-				fullSearchTextBytes > ProjectSearchTextMaxBytes {
+				fields.fullSearchTextBytes > ProjectSearchTextMaxBytes {
 				common.SysError(common.LogText(
 					"project search migration sanitized oversized legacy project fields: project_id=%d description_bytes=%d full_search_text_bytes=%d saved_search_text_bytes=%d",
 					project.Id,
 					len([]byte(project.Description)),
-					fullSearchTextBytes,
-					len([]byte(searchText)),
+					fields.fullSearchTextBytes,
+					len([]byte(fields.searchText)),
+				))
+			}
+			if fields.fullTechStackKeyBytes > ProjectTechStackKeyMaxBytes &&
+				len([]byte(fields.techStackKey)) < fields.fullTechStackKeyBytes {
+				common.SysError(common.LogText(
+					"project search migration truncated oversized legacy tech stack key: project_id=%d original_bytes=%d saved_bytes=%d",
+					project.Id,
+					fields.fullTechStackKeyBytes,
+					len([]byte(fields.techStackKey)),
+				))
+			}
+			if fields.fullTagsKeyBytes > ProjectTagsKeyMaxBytes &&
+				len([]byte(fields.tagsKey)) < fields.fullTagsKeyBytes {
+				common.SysError(common.LogText(
+					"project search migration truncated oversized legacy tags key: project_id=%d original_bytes=%d saved_bytes=%d",
+					project.Id,
+					fields.fullTagsKeyBytes,
+					len([]byte(fields.tagsKey)),
 				))
 			}
 			if err := tx.Unscoped().
 				Model(&Project{}).
 				Where("id = ?", project.Id).
 				UpdateColumns(map[string]any{
-					"search_text":    searchText,
-					"tech_stack_key": techStackKey,
-					"tags_key":       tagsKey,
+					"search_text":    fields.searchText,
+					"tech_stack_key": fields.techStackKey,
+					"tags_key":       fields.tagsKey,
 				}).Error; err != nil {
 				return err
 			}
@@ -509,29 +533,68 @@ func migrateProjectSearchFields(db *gorm.DB) error {
 func projectSearchMigrationComplete(projects []Project) bool {
 	for i := range projects {
 		project := projects[i]
-		searchText, techStackKey, tagsKey, _ := projectMigrationSearchFields(&project)
-		if project.SearchText != searchText ||
-			project.TechStackKey != techStackKey ||
-			project.TagsKey != tagsKey {
+		fields := projectMigrationSearchFields(&project)
+		if project.SearchText != fields.searchText ||
+			project.TechStackKey != fields.techStackKey ||
+			project.TagsKey != fields.tagsKey {
 			return false
 		}
 	}
 	return true
 }
 
-func projectMigrationSearchFields(project *Project) (string, string, string, int) {
+type projectMigrationSearchFieldValues struct {
+	searchText            string
+	techStackKey          string
+	tagsKey               string
+	fullSearchTextBytes   int
+	fullTechStackKeyBytes int
+	fullTagsKeyBytes      int
+}
+
+func projectMigrationSearchFields(project *Project) projectMigrationSearchFieldValues {
 	searchText := projectSearchText(project)
 	fullSearchTextBytes := len([]byte(searchText))
 	if fullSearchTextBytes > ProjectSearchTextMaxBytes {
-		searchText = truncateProjectSearchText(searchText, ProjectSearchTextMaxBytes)
+		searchText = truncateProjectUTF8(searchText, ProjectSearchTextMaxBytes)
 	}
-	return searchText,
-		projectTextListKey(project.TechStack),
-		projectTextListKey(project.Tags),
-		fullSearchTextBytes
+	techStackKey := projectTextListKey(project.TechStack)
+	fullTechStackKeyBytes := len([]byte(techStackKey))
+	if fullTechStackKeyBytes > ProjectTechStackKeyMaxBytes {
+		techStackKey = truncateProjectTextListKey(techStackKey, ProjectTechStackKeyMaxBytes)
+	}
+	tagsKey := projectTextListKey(project.Tags)
+	fullTagsKeyBytes := len([]byte(tagsKey))
+	if fullTagsKeyBytes > ProjectTagsKeyMaxBytes {
+		tagsKey = truncateProjectTextListKey(tagsKey, ProjectTagsKeyMaxBytes)
+	}
+	return projectMigrationSearchFieldValues{
+		searchText:            searchText,
+		techStackKey:          techStackKey,
+		tagsKey:               tagsKey,
+		fullSearchTextBytes:   fullSearchTextBytes,
+		fullTechStackKeyBytes: fullTechStackKeyBytes,
+		fullTagsKeyBytes:      fullTagsKeyBytes,
+	}
 }
 
-func truncateProjectSearchText(value string, maxBytes int) string {
+func truncateProjectTextListKey(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	if maxBytes < 2 {
+		return ""
+	}
+	content := strings.TrimSuffix(strings.TrimPrefix(value, ","), ",")
+	content = truncateProjectUTF8(content, maxBytes-2)
+	content = strings.TrimSuffix(content, ",")
+	if content == "" {
+		return ""
+	}
+	return "," + content + ","
+}
+
+func truncateProjectUTF8(value string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}
