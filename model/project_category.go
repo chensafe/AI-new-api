@@ -47,22 +47,25 @@ func migrateProjectCategoryNameKey(db *gorm.DB) error {
 			return err
 		}
 	}
+	var categories []ProjectCategory
+	if err := db.Unscoped().
+		Select("id", "name", "name_key", "deleted_at").
+		Order("id ASC").
+		Find(&categories).Error; err != nil {
+		return err
+	}
+	if projectCategoryMigrationComplete(db, categories) {
+		return nil
+	}
 	if db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name_key") {
 		if err := db.Migrator().DropIndex(&ProjectCategory{}, "idx_project_categories_name_key"); err != nil {
 			return err
 		}
 	}
-	var categories []ProjectCategory
-	if err := db.Unscoped().
-		Select("id", "name").
-		Order("id ASC").
-		Find(&categories).Error; err != nil {
-		return err
-	}
-	groups := make(map[string][]int, len(categories))
+	groups := make(map[string][]ProjectCategory, len(categories))
 	for _, category := range categories {
 		nameKey := ProjectCategoryNameKey(category.Name)
-		groups[nameKey] = append(groups[nameKey], category.Id)
+		groups[nameKey] = append(groups[nameKey], category)
 		if err := db.Unscoped().
 			Model(&ProjectCategory{}).
 			Where("id = ?", category.Id).
@@ -71,12 +74,11 @@ func migrateProjectCategoryNameKey(db *gorm.DB) error {
 		}
 	}
 	if db.Migrator().HasTable(&Project{}) {
-		for _, categoryIDs := range groups {
-			if len(categoryIDs) < 2 {
+		for _, duplicated := range groups {
+			if len(duplicated) < 2 {
 				continue
 			}
-			canonicalID := categoryIDs[0]
-			duplicateIDs := categoryIDs[1:]
+			canonicalID, duplicateIDs := projectCategoryMigrationCanonicalIDs(duplicated)
 			if err := db.Unscoped().
 				Model(&Project{}).
 				Where("category_id IN ?", duplicateIDs).
@@ -86,8 +88,12 @@ func migrateProjectCategoryNameKey(db *gorm.DB) error {
 		}
 	}
 	var duplicateCategoryIDs []int
-	for _, categoryIDs := range groups {
-		duplicateCategoryIDs = append(duplicateCategoryIDs, categoryIDs[1:]...)
+	for _, duplicated := range groups {
+		if len(duplicated) < 2 {
+			continue
+		}
+		_, duplicateIDs := projectCategoryMigrationCanonicalIDs(duplicated)
+		duplicateCategoryIDs = append(duplicateCategoryIDs, duplicateIDs...)
 	}
 	if len(duplicateCategoryIDs) > 0 {
 		if err := db.Unscoped().
@@ -96,11 +102,7 @@ func migrateProjectCategoryNameKey(db *gorm.DB) error {
 			return err
 		}
 	}
-	legacyNameIndexes := map[string]struct{}{
-		"idx_project_categories_name":                                     {},
-		"idx_" + db.NamingStrategy.TableName("ProjectCategory") + "_name": {},
-	}
-	for indexName := range legacyNameIndexes {
+	for _, indexName := range projectCategoryLegacyNameIndexes(db) {
 		if !db.Migrator().HasIndex(&ProjectCategory{}, indexName) {
 			continue
 		}
@@ -109,6 +111,53 @@ func migrateProjectCategoryNameKey(db *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+func projectCategoryMigrationComplete(db *gorm.DB, categories []ProjectCategory) bool {
+	if !db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name_key") {
+		return false
+	}
+	for _, indexName := range projectCategoryLegacyNameIndexes(db) {
+		if db.Migrator().HasIndex(&ProjectCategory{}, indexName) {
+			return false
+		}
+	}
+	seen := make(map[string]struct{}, len(categories))
+	for _, category := range categories {
+		nameKey := ProjectCategoryNameKey(category.Name)
+		if category.NameKey != nameKey {
+			return false
+		}
+		if _, exists := seen[nameKey]; exists {
+			return false
+		}
+		seen[nameKey] = struct{}{}
+	}
+	return true
+}
+
+func projectCategoryMigrationCanonicalIDs(categories []ProjectCategory) (int, []int) {
+	canonicalID := categories[0].Id
+	for _, category := range categories {
+		if !category.DeletedAt.Valid {
+			canonicalID = category.Id
+			break
+		}
+	}
+	duplicateIDs := make([]int, 0, len(categories)-1)
+	for _, category := range categories {
+		if category.Id != canonicalID {
+			duplicateIDs = append(duplicateIDs, category.Id)
+		}
+	}
+	return canonicalID, duplicateIDs
+}
+
+func projectCategoryLegacyNameIndexes(db *gorm.DB) []string {
+	return []string{
+		"idx_project_categories_name",
+		"idx_" + db.NamingStrategy.TableName("ProjectCategory") + "_name",
+	}
 }
 
 func validateProjectCategory(category *ProjectCategory) error {

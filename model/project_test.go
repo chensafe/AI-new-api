@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -180,6 +181,99 @@ func TestProjectCategoryNameKeyMigrationDeduplicates(t *testing.T) {
 	}
 }
 
+func TestProjectCategoryNameKeyMigrationPrefersActiveCanonical(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openLegacyProjectCategoryMigrationDB(t, dialect)
+			categories := []legacyUnindexedProjectCategory{
+				{Name: "Tools", Enabled: true},
+				{Name: "tools", Enabled: true},
+			}
+			require.NoError(t, db.Create(&categories).Error)
+			require.NoError(t, db.Delete(&categories[0]).Error)
+			projects := []legacyProject{
+				{CategoryId: categories[0].Id},
+				{CategoryId: categories[1].Id},
+			}
+			require.NoError(t, db.Create(&projects).Error)
+
+			require.NoError(t, migrateProjectCategoryNameKey(db))
+			require.NoError(t, db.AutoMigrate(&ProjectCategory{}))
+
+			var storedCategories []ProjectCategory
+			require.NoError(t, db.Unscoped().Order("id ASC").Find(&storedCategories).Error)
+			require.Len(t, storedCategories, 1)
+			assert.Equal(t, categories[1].Id, storedCategories[0].Id)
+			assert.Equal(t, "tools", storedCategories[0].Name)
+			assert.False(t, storedCategories[0].DeletedAt.Valid)
+
+			var storedProjects []legacyProject
+			require.NoError(t, db.Unscoped().Order("id ASC").Find(&storedProjects).Error)
+			require.Len(t, storedProjects, 2)
+			assert.Equal(t, categories[1].Id, storedProjects[0].CategoryId)
+			assert.Equal(t, categories[1].Id, storedProjects[1].CategoryId)
+		})
+	}
+}
+
+func TestProjectCategoryNameKeyMigrationAllDuplicatesDeleted(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openLegacyProjectCategoryMigrationDB(t, dialect)
+			categories := []legacyUnindexedProjectCategory{
+				{Name: "Tools", Enabled: true},
+				{Name: "tools", Enabled: true},
+			}
+			require.NoError(t, db.Create(&categories).Error)
+			require.NoError(t, db.Delete(&categories).Error)
+			projects := []legacyProject{
+				{CategoryId: categories[0].Id},
+				{CategoryId: categories[1].Id},
+			}
+			require.NoError(t, db.Create(&projects).Error)
+
+			require.NoError(t, migrateProjectCategoryNameKey(db))
+			require.NoError(t, db.AutoMigrate(&ProjectCategory{}))
+
+			var storedCategories []ProjectCategory
+			require.NoError(t, db.Unscoped().Order("id ASC").Find(&storedCategories).Error)
+			require.Len(t, storedCategories, 1)
+			assert.Equal(t, categories[0].Id, storedCategories[0].Id)
+			assert.Equal(t, "Tools", storedCategories[0].Name)
+			assert.True(t, storedCategories[0].DeletedAt.Valid)
+
+			var storedProjects []legacyProject
+			require.NoError(t, db.Unscoped().Order("id ASC").Find(&storedProjects).Error)
+			require.Len(t, storedProjects, 2)
+			assert.Equal(t, categories[0].Id, storedProjects[0].CategoryId)
+			assert.Equal(t, categories[0].Id, storedProjects[1].CategoryId)
+		})
+	}
+}
+
+func TestProjectCategoryNameKeyMigrationNoOpWhenAlreadyMigrated(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openLegacyProjectCategoryMigrationDB(t, dialect)
+			require.NoError(t, db.Create(&legacyUnindexedProjectCategory{Name: "Tools", Enabled: true}).Error)
+			require.NoError(t, migrateProjectCategoryNameKey(db))
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&ProjectCategory{}))
+			}
+
+			sqlCapture := &projectMigrationSQLLogger{}
+			db.Logger = sqlCapture
+			require.NoError(t, migrateProjectCategoryNameKey(db))
+			for _, statement := range sqlCapture.statements {
+				upper := strings.ToUpper(strings.TrimSpace(statement))
+				for _, prefix := range []string{"ALTER ", "CREATE ", "DELETE ", "DROP ", "INSERT ", "UPDATE "} {
+					assert.False(t, strings.HasPrefix(upper, prefix), statement)
+				}
+			}
+		})
+	}
+}
+
 func TestProjectCategoryNameKeyConflictMapping(t *testing.T) {
 	assert.True(t, isProjectCategoryNameKeyConflict(gorm.ErrDuplicatedKey))
 	assert.True(t, isProjectCategoryNameKeyConflict(&gomysql.MySQLError{Number: 1062}))
@@ -201,6 +295,34 @@ func TestProjectCategoryNameKeyConflictMapping(t *testing.T) {
 	sqliteConflict := db.Exec("INSERT INTO conflict_mapping (name) VALUES ('Tools')").Error
 	require.Error(t, sqliteConflict)
 	assert.True(t, isProjectCategoryNameKeyConflict(sqliteConflict))
+}
+
+func openLegacyProjectCategoryMigrationDB(t *testing.T, dialect string) *gorm.DB {
+	t.Helper()
+	db := openProjectTestDB(t, dialect)
+	legacyUnindexedProjectCategoryTableName = db.NamingStrategy.TableName("ProjectCategory")
+	legacyProjectTableName = db.NamingStrategy.TableName("Project")
+	require.NoError(t, db.AutoMigrate(&legacyUnindexedProjectCategory{}, &legacyProject{}))
+	return db
+}
+
+type projectMigrationSQLLogger struct {
+	statements []string
+}
+
+func (logger *projectMigrationSQLLogger) LogMode(logger.LogLevel) logger.Interface {
+	return logger
+}
+
+func (logger *projectMigrationSQLLogger) Info(context.Context, string, ...any) {}
+
+func (logger *projectMigrationSQLLogger) Warn(context.Context, string, ...any) {}
+
+func (logger *projectMigrationSQLLogger) Error(context.Context, string, ...any) {}
+
+func (logger *projectMigrationSQLLogger) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	statement, _ := fc()
+	logger.statements = append(logger.statements, statement)
 }
 
 func TestProjectModelRelationsAndTimestamps(t *testing.T) {
