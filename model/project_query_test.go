@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -306,6 +307,67 @@ func TestProjectPublicDetailAndCategories(t *testing.T) {
 	assert.Equal(t, []string{"Design", "Developer Tools"}, []string{categories[0].Name, categories[1].Name})
 }
 
+func TestProjectPublicListPayload(t *testing.T) {
+	db := useProjectQueryTestDB(t, "sqlite")
+	owner := User{Username: "payload-owner", Password: "unused", AffCode: "payload-owner"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := ProjectCategory{Name: "Payload", Description: "Card category", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Payload Project",
+		Summary:           "Payload summary",
+		Description:       "Large detail-only markdown",
+		CoverImageUrl:     "https://example.com/cover.png",
+		RepositoryUrl:     "https://example.com/repo",
+		DemoUrl:           "https://example.com/demo",
+		DocsUrl:           "https://example.com/docs",
+		ContactUrl:        "https://example.com/contact",
+		TechStack:         "Go",
+		Tags:              "payload",
+		RecruitingRoles:   "Maintainer",
+		PublicationStatus: ProjectPublicationStatusPublished,
+		DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+	}
+	require.NoError(t, db.Create(&project).Error)
+	for i := 1; i <= 4; i++ {
+		require.NoError(t, db.Create(&ProjectMember{
+			ProjectId:  project.Id,
+			UserId:     owner.Id,
+			Name:       "Member " + string(rune('0'+i)),
+			StudentId:  "student-id",
+			Role:       "Maintainer",
+			AvatarUrl:  "https://example.com/avatar.png",
+			ProfileUrl: "https://example.com/profile",
+			SortOrder:  i,
+		}).Error)
+	}
+
+	projects, total, err := ListPublishedProjects(ProjectListOptions{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, projects, 1)
+	listed := projects[0]
+	assert.Empty(t, listed.Description)
+	assert.Empty(t, listed.RepositoryUrl)
+	assert.Empty(t, listed.DemoUrl)
+	assert.Empty(t, listed.DocsUrl)
+	assert.Empty(t, listed.ContactUrl)
+	assert.Empty(t, listed.RecruitingRoles)
+	assert.NotEmpty(t, listed.SearchText)
+	assert.Equal(t, category.Id, listed.Category.Id)
+	assert.Equal(t, category.Name, listed.Category.Name)
+	require.Len(t, listed.Members, 3)
+	for _, member := range listed.Members {
+		assert.Empty(t, member.Role)
+		assert.Empty(t, member.StudentId)
+		assert.Empty(t, member.ProfileUrl)
+		assert.NotEmpty(t, member.Name)
+		assert.NotEmpty(t, member.AvatarUrl)
+	}
+}
+
 func TestProjectPublicDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -375,7 +437,7 @@ func TestProjectPublicNormalizedSearchMatrix(t *testing.T) {
 			assert.NotEmpty(t, mixed.TechStackKey)
 			assert.NotEmpty(t, mixed.TagsKey)
 
-			for _, search := range []string{"alpha", "CAFÉ", "中文项目", "full", "bang!", "100%", "a_b", "mixedcase"} {
+			for _, search := range []string{"alpha", "CAFÉ", "cafe", "Cafe\u0301", "中文项目", "full", "bang!", "100%", "a_b", "mixedcase"} {
 				t.Run("search "+search, func(t *testing.T) {
 					projects, total, err := ListPublishedProjects(ProjectListOptions{Search: search, Page: 1, PageSize: 20})
 					require.NoError(t, err)
@@ -389,6 +451,7 @@ func TestProjectPublicNormalizedSearchMatrix(t *testing.T) {
 				value string
 			}{
 				{name: "accented", value: "café"},
+				{name: "accent-folded", value: "cafe"},
 				{name: "cjk", value: "中文"},
 				{name: "full-width", value: "ai"},
 				{name: "percent", value: "100%"},
@@ -409,10 +472,53 @@ func TestProjectPublicNormalizedSearchMatrix(t *testing.T) {
 					assert.Equal(t, mixed.Id, projects[0].Id)
 				})
 			}
+			for _, tc := range []struct {
+				name string
+				opts ProjectListOptions
+			}{
+				{name: "unrelated search", opts: ProjectListOptions{Search: "coffee", Page: 1, PageSize: 20}},
+				{name: "unrelated technology", opts: ProjectListOptions{Technology: "coffee", Page: 1, PageSize: 20}},
+				{name: "unrelated tag", opts: ProjectListOptions{Tag: "coffee", Page: 1, PageSize: 20}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					projects, total, err := ListPublishedProjects(tc.opts)
+					require.NoError(t, err)
+					assert.Zero(t, total)
+					assert.Empty(t, projects)
+				})
+			}
 
 			mixed.Title = "Updated CAFÉ Search"
 			require.NoError(t, db.Save(&mixed).Error)
-			assert.Contains(t, mixed.SearchText, "updated café search")
+			assert.Contains(t, mixed.SearchText, "updated cafe search")
+
+			require.NoError(t, db.Model(&Project{}).
+				Where("id = ?", mixed.Id).
+				Update("summary", "Fresh Partial Summary").Error)
+			require.NoError(t, db.Model(&Project{}).
+				Where("id = ?", mixed.Id).
+				Updates(map[string]any{
+					"title":      "Rust CAFÉ Project",
+					"tech_stack": "Rust, CAFÉ",
+					"tags":       "systems, Café",
+				}).Error)
+			for _, tc := range []struct {
+				name string
+				opts ProjectListOptions
+			}{
+				{name: "partial summary search", opts: ProjectListOptions{Search: "fresh partial summary", Page: 1, PageSize: 20}},
+				{name: "partial title search", opts: ProjectListOptions{Search: "rust cafe", Page: 1, PageSize: 20}},
+				{name: "partial technology filter", opts: ProjectListOptions{Technology: "rust", Page: 1, PageSize: 20}},
+				{name: "partial tag filter", opts: ProjectListOptions{Tag: "systems", Page: 1, PageSize: 20}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					projects, total, err := ListPublishedProjects(tc.opts)
+					require.NoError(t, err)
+					assert.EqualValues(t, 1, total)
+					require.Len(t, projects, 1)
+					assert.Equal(t, mixed.Id, projects[0].Id)
+				})
+			}
 		})
 	}
 }
@@ -447,9 +553,9 @@ func TestProjectPublicNormalizedMigrationMatrix(t *testing.T) {
 			require.NoError(t, migrateProjectSearchFields(db))
 			var migrated Project
 			require.NoError(t, db.Unscoped().First(&migrated, legacy.Id).Error)
-			assert.Contains(t, migrated.SearchText, "legacy café 中文项目 full 100% a_b")
-			assert.Equal(t, ",100%,a_b,ai,café,中文,", migrated.TechStackKey)
-			assert.Equal(t, ",100%,a_b,ai,café,中文,中文标签,", migrated.TagsKey)
+			assert.Contains(t, migrated.SearchText, "legacy cafe 中文项目 full 100% a_b")
+			assert.Equal(t, ",100%,a_b,ai,cafe,中文,", migrated.TechStackKey)
+			assert.Equal(t, ",100%,a_b,ai,cafe,中文,中文标签,", migrated.TagsKey)
 
 			require.NoError(t, db.AutoMigrate(&Project{}))
 			require.NoError(t, migrateProjectSearchFields(db))
@@ -458,6 +564,44 @@ func TestProjectPublicNormalizedMigrationMatrix(t *testing.T) {
 			assert.Equal(t, migrated.SearchText, repeated.SearchText)
 			assert.Equal(t, migrated.TechStackKey, repeated.TechStackKey)
 			assert.Equal(t, migrated.TagsKey, repeated.TagsKey)
+		})
+	}
+}
+
+func TestProjectPublicDescriptionBudgetMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useProjectQueryTestDB(t, dialect)
+			owner := User{Username: "budget-owner-" + dialect, Password: "unused", AffCode: "budget-owner-" + dialect}
+			require.NoError(t, db.Create(&owner).Error)
+			category := ProjectCategory{Name: "Budget " + dialect, Enabled: true}
+			require.NoError(t, db.Create(&category).Error)
+
+			valid := Project{
+				OwnerId:           owner.Id,
+				CategoryId:        category.Id,
+				Title:             "Maximum Description",
+				Summary:           "Budget boundary",
+				Description:       strings.Repeat("a", ProjectDescriptionMaxBytes),
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+			}
+			require.NoError(t, db.Create(&valid).Error)
+			assert.Len(t, valid.Description, ProjectDescriptionMaxBytes)
+
+			tooLarge := valid
+			tooLarge.Id = 0
+			tooLarge.Title = "Too Large Description"
+			tooLarge.Description += "a"
+			assert.ErrorIs(t, db.Create(&tooLarge).Error, ErrProjectDescriptionTooLong)
+
+			updateErr := db.Model(&Project{}).
+				Where("id = ?", valid.Id).
+				Update("description", tooLarge.Description).Error
+			assert.ErrorIs(t, updateErr, ErrProjectDescriptionTooLong)
+			var stored Project
+			require.NoError(t, db.First(&stored, valid.Id).Error)
+			assert.Len(t, stored.Description, ProjectDescriptionMaxBytes)
 		})
 	}
 }

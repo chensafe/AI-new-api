@@ -1,6 +1,20 @@
 package model
 
-import "gorm.io/gorm"
+import (
+	"errors"
+
+	"gorm.io/gorm"
+)
+
+const (
+	ProjectDescriptionMaxBytes = 32 * 1024
+	ProjectSearchTextMaxBytes  = 64*1024 - 1
+)
+
+var (
+	ErrProjectDescriptionTooLong = errors.New("project description is too long")
+	ErrProjectSearchTextTooLong  = errors.New("project search text is too long")
+)
 
 type ProjectPublicationStatus string
 
@@ -62,11 +76,6 @@ type Project struct {
 	Members           []ProjectMember          `json:"members,omitempty" gorm:"foreignKey:ProjectId"`
 	Images            []ProjectImage           `json:"images,omitempty" gorm:"foreignKey:ProjectId"`
 	Likes             []ProjectLike            `json:"likes,omitempty" gorm:"foreignKey:ProjectId"`
-}
-
-func (project *Project) BeforeSave(_ *gorm.DB) error {
-	project.refreshSearchFields()
-	return nil
 }
 
 type ProjectMember struct {

@@ -10,6 +10,8 @@ import (
 	sqlitedriver "github.com/glebarez/go-sqlite"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 )
 
@@ -20,6 +22,7 @@ var (
 	ErrProjectCategoryNameTooLong  = errors.New("project category name is too long")
 	ErrProjectCategoryNameExists   = errors.New("project category name already exists")
 	ErrProjectCategoryInUse        = errors.New("project category is still in use")
+	projectCategoryNameFolder      = cases.Fold()
 )
 
 func NormalizeProjectCategoryName(name string) string {
@@ -30,7 +33,7 @@ func NormalizeProjectCategoryName(name string) string {
 // whitespace-collapsed, case-folded name. Accent folding is intentionally not
 // applied, so "Cafe" and "Café" remain distinct.
 func ProjectCategoryNameKey(name string) string {
-	canonical := normalizeProjectCanonicalText(NormalizeProjectCategoryName(name))
+	canonical := projectCategoryNameFolder.String(norm.NFKC.String(NormalizeProjectCategoryName(name)))
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:])
 }
