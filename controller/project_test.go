@@ -51,7 +51,7 @@ func performPublicProjectHandler(handler gin.HandlerFunc, path string, projectID
 func TestProjectVisibilityContactRequiresAuthenticatedUser(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := useProjectCategoryTestDB(t, "sqlite", "")
-	require.NoError(t, db.AutoMigrate(&model.ProjectMember{}, &model.ProjectImage{}))
+	require.NoError(t, db.AutoMigrate(&model.ProjectLike{}, &model.ProjectMember{}, &model.ProjectImage{}))
 
 	owner := model.User{
 		Username:    "2401170103",
@@ -93,6 +93,77 @@ func TestProjectVisibilityContactRequiresAuthenticatedUser(t *testing.T) {
 	assert.Equal(t, "https://example.com/contact", authenticated["contact_url"])
 	assert.Equal(t, "Public description", authenticated["description"])
 	assertOwnerAndMemberFieldsAreSafe(t, authenticated)
+}
+
+func TestProjectInteractionControllerLikeStateFailureIsNonFatal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
+	owner := model.User{Username: "like-state-failure-owner", Password: "unused", AffCode: "like-state-failure-owner-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Like State Failure", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Like State Failure Project",
+		Summary:           "Like state summary",
+		Description:       "Like state description",
+		PublicationStatus: model.ProjectPublicationStatusPublished,
+		DevelopmentStatus: model.ProjectDevelopmentStatusMaintained,
+		ViewCount:         11,
+	}
+	require.NoError(t, db.Create(&project).Error)
+
+	var calls []string
+	previousLookup := projectLikedByUser
+	projectLikedByUser = func(int, int) (bool, error) {
+		calls = append(calls, "like")
+		return false, errors.New("forced like-state failure")
+	}
+	t.Cleanup(func() {
+		projectLikedByUser = previousLookup
+	})
+	previousRecorder := recordProjectView
+	recordProjectView = func(projectID int, viewerKey string) (service.ProjectViewResult, error) {
+		calls = append(calls, "view")
+		return previousRecorder(projectID, viewerKey)
+	}
+	t.Cleanup(func() {
+		recordProjectView = previousRecorder
+	})
+	var logOutput bytes.Buffer
+	previousErrorWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &logOutput
+	t.Cleanup(func() {
+		gin.DefaultErrorWriter = previousErrorWriter
+	})
+
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Params = gin.Params{{Key: "id", Value: strconv.Itoa(project.Id)}}
+	context.Request = httptest.NewRequest(http.MethodGet, "/api/projects/"+strconv.Itoa(project.Id), nil)
+	context.Request.RemoteAddr = "198.51.100.55:1234"
+	context.Set("id", 900055)
+	GetPublishedProject(context)
+
+	var response struct {
+		Success bool           `json:"success"`
+		Data    map[string]any `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+	require.True(t, response.Success, recorder.Body.String())
+	assert.Equal(t, "Like State Failure Project", response.Data["title"])
+	assert.NotContains(t, response.Data, "liked_by_me")
+	assert.Equal(t, float64(12), response.Data["view_count"])
+	assert.Equal(t, []string{"like", "view"}, calls)
+	assert.Contains(t, logOutput.String(), "failed to read project like state")
+	assert.Contains(t, logOutput.String(), "project_id")
+	assert.NotContains(t, logOutput.String(), "900055")
+	assert.NotContains(t, logOutput.String(), "198.51.100.55")
+
+	var stored model.Project
+	require.NoError(t, db.First(&stored, project.Id).Error)
+	assert.Equal(t, int64(12), stored.ViewCount)
 }
 
 func TestProjectInteractionControllerLikedByMe(t *testing.T) {

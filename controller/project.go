@@ -8,7 +8,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -147,6 +146,19 @@ func GetPublishedProject(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	var likedByMe *bool
+	if userID := c.GetInt("id"); userID > 0 {
+		liked, err := projectLikedByUser(project.Id, userID)
+		if err != nil {
+			common.SysError(common.LogText(
+				"failed to read project like state project_id=%d error=%q",
+				project.Id,
+				err.Error(),
+			))
+		} else {
+			likedByMe = &liked
+		}
+	}
 	view, err := recordProjectView(project.Id, projectViewerKey(c))
 	if err != nil {
 		common.SysError(common.LogText(
@@ -156,15 +168,6 @@ func GetPublishedProject(c *gin.Context) {
 		))
 	} else {
 		project.ViewCount = view.ViewCount
-	}
-	var likedByMe *bool
-	if userID := c.GetInt("id"); userID > 0 {
-		liked, err := service.ProjectLikedByUser(project.Id, userID)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		likedByMe = &liked
 	}
 	common.ApiSuccess(c, toPublicProjectDetail(project, c.GetInt("id") > 0, likedByMe))
 }

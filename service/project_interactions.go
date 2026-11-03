@@ -1,6 +1,7 @@
 package service
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,20 +21,33 @@ const (
 
 type projectViewDedupeCache struct {
 	mu              sync.Mutex
-	entries         map[string]time.Time
+	entries         map[string]*projectViewDedupeEntry
+	order           *list.List
 	ttl             time.Duration
 	cleanupInterval time.Duration
 	maxEntries      int
 	now             func() time.Time
 	lastCleanup     time.Time
+	nextToken       uint64
+}
+
+type projectViewDedupeEntry struct {
+	key       string
+	expiresAt time.Time
+	token     uint64
+	element   *list.Element
 }
 
 func newProjectViewDeduper(ttl, cleanupInterval time.Duration, maxEntries int, now func() time.Time) *projectViewDedupeCache {
 	if now == nil {
 		now = time.Now
 	}
+	if maxEntries < 1 {
+		maxEntries = 1
+	}
 	return &projectViewDedupeCache{
-		entries:         make(map[string]time.Time),
+		entries:         make(map[string]*projectViewDedupeEntry),
+		order:           list.New(),
 		ttl:             ttl,
 		cleanupInterval: cleanupInterval,
 		maxEntries:      maxEntries,
@@ -42,31 +56,44 @@ func newProjectViewDeduper(ttl, cleanupInterval time.Duration, maxEntries int, n
 	}
 }
 
-func (deduper *projectViewDedupeCache) claim(key string) bool {
-	now := deduper.now()
+func (deduper *projectViewDedupeCache) claim(key string) (uint64, bool) {
 	deduper.mu.Lock()
 	defer deduper.mu.Unlock()
+	now := deduper.now()
 
 	if now.Sub(deduper.lastCleanup) >= deduper.cleanupInterval {
 		deduper.cleanupExpiredLocked(now)
 		deduper.lastCleanup = now
 	}
-	if expiresAt, exists := deduper.entries[key]; exists {
-		if now.Before(expiresAt) {
-			return false
+	if entry, exists := deduper.entries[key]; exists {
+		if now.Before(entry.expiresAt) {
+			return 0, false
 		}
-		delete(deduper.entries, key)
+		deduper.removeEntryLocked(entry)
 	}
-	if len(deduper.entries) >= deduper.maxEntries {
-		deduper.evictOverflowLocked(now)
+	for deduper.order.Len() >= deduper.maxEntries {
+		front := deduper.order.Front()
+		if front == nil {
+			break
+		}
+		deduper.removeEntryLocked(front.Value.(*projectViewDedupeEntry))
 	}
-	deduper.entries[key] = now.Add(deduper.ttl)
-	return true
+	deduper.nextToken++
+	entry := &projectViewDedupeEntry{
+		key:       key,
+		expiresAt: now.Add(deduper.ttl),
+		token:     deduper.nextToken,
+	}
+	entry.element = deduper.order.PushBack(entry)
+	deduper.entries[key] = entry
+	return entry.token, true
 }
 
-func (deduper *projectViewDedupeCache) release(key string) {
+func (deduper *projectViewDedupeCache) release(key string, token uint64) {
 	deduper.mu.Lock()
-	delete(deduper.entries, key)
+	if entry, exists := deduper.entries[key]; exists && entry.token == token {
+		deduper.removeEntryLocked(entry)
+	}
 	deduper.mu.Unlock()
 }
 
@@ -77,31 +104,18 @@ func (deduper *projectViewDedupeCache) size() int {
 }
 
 func (deduper *projectViewDedupeCache) cleanupExpiredLocked(now time.Time) {
-	for key, expiresAt := range deduper.entries {
-		if !now.Before(expiresAt) {
-			delete(deduper.entries, key)
+	for front := deduper.order.Front(); front != nil; front = deduper.order.Front() {
+		entry := front.Value.(*projectViewDedupeEntry)
+		if now.Before(entry.expiresAt) {
+			return
 		}
+		deduper.removeEntryLocked(entry)
 	}
 }
 
-func (deduper *projectViewDedupeCache) evictOverflowLocked(now time.Time) {
-	for key, expiresAt := range deduper.entries {
-		if !now.Before(expiresAt) {
-			delete(deduper.entries, key)
-		}
-	}
-	if len(deduper.entries) < deduper.maxEntries {
-		return
-	}
-	var oldestKey string
-	var oldestExpiry time.Time
-	for key, expiresAt := range deduper.entries {
-		if oldestKey == "" || expiresAt.Before(oldestExpiry) {
-			oldestKey = key
-			oldestExpiry = expiresAt
-		}
-	}
-	delete(deduper.entries, oldestKey)
+func (deduper *projectViewDedupeCache) removeEntryLocked(entry *projectViewDedupeEntry) {
+	delete(deduper.entries, entry.key)
+	deduper.order.Remove(entry.element)
 }
 
 var projectViewDeduper = newProjectViewDeduper(
@@ -227,7 +241,8 @@ func RecordProjectView(projectID int, viewerKey string) (ProjectViewResult, erro
 		viewerKey = "anonymous"
 	}
 	dedupKey := fmt.Sprintf("%d:%s", projectID, viewerKey)
-	if !projectViewDeduper.claim(dedupKey) {
+	claimToken, claimed := projectViewDeduper.claim(dedupKey)
+	if !claimed {
 		viewCount, err := getPublishedProjectViewCount(projectID)
 		return ProjectViewResult{Counted: false, ViewCount: viewCount}, err
 	}
@@ -236,11 +251,11 @@ func RecordProjectView(projectID int, viewerKey string) (ProjectViewResult, erro
 		Where("id = ? AND publication_status = ?", projectID, model.ProjectPublicationStatusPublished).
 		UpdateColumn("view_count", gorm.Expr("view_count + ?", 1))
 	if updated.Error != nil {
-		projectViewDeduper.release(dedupKey)
+		projectViewDeduper.release(dedupKey, claimToken)
 		return ProjectViewResult{}, updated.Error
 	}
 	if updated.RowsAffected == 0 {
-		projectViewDeduper.release(dedupKey)
+		projectViewDeduper.release(dedupKey, claimToken)
 		return ProjectViewResult{}, gorm.ErrRecordNotFound
 	}
 

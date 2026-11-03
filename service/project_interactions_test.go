@@ -203,23 +203,29 @@ func TestProjectViewDeduperExpiresEntries(t *testing.T) {
 	now := time.Unix(1000, 0)
 	deduper := newProjectViewDeduper(5*time.Second, time.Second, 8, func() time.Time { return now })
 
-	assert.True(t, deduper.claim("project:user"))
-	assert.False(t, deduper.claim("project:user"))
+	_, claimed := deduper.claim("project:user")
+	assert.True(t, claimed)
+	_, claimed = deduper.claim("project:user")
+	assert.False(t, claimed)
 	now = now.Add(5 * time.Second)
-	assert.True(t, deduper.claim("project:user"))
+	_, claimed = deduper.claim("project:user")
+	assert.True(t, claimed)
 }
 
 func TestProjectViewDeduperCleansExpiredEntriesLazily(t *testing.T) {
 	now := time.Unix(2000, 0)
 	deduper := newProjectViewDeduper(10*time.Second, 30*time.Second, 8, func() time.Time { return now })
 
-	assert.True(t, deduper.claim("stale"))
+	_, claimed := deduper.claim("stale")
+	assert.True(t, claimed)
 	now = now.Add(11 * time.Second)
-	assert.True(t, deduper.claim("active"))
+	_, claimed = deduper.claim("active")
+	assert.True(t, claimed)
 	assert.Equal(t, 2, deduper.size(), "cleanup must not scan the map before the cleanup interval")
 
 	now = now.Add(20 * time.Second)
-	assert.True(t, deduper.claim("trigger"))
+	_, claimed = deduper.claim("trigger")
+	assert.True(t, claimed)
 	assert.Equal(t, 1, deduper.size())
 }
 
@@ -227,29 +233,58 @@ func TestProjectViewDeduperBoundsEntries(t *testing.T) {
 	now := time.Unix(3000, 0)
 	deduper := newProjectViewDeduper(time.Hour, time.Hour, 3, func() time.Time { return now })
 
-	assert.True(t, deduper.claim("a"))
-	assert.True(t, deduper.claim("b"))
-	assert.True(t, deduper.claim("c"))
-	assert.True(t, deduper.claim("d"))
+	_, claimed := deduper.claim("a")
+	assert.True(t, claimed)
+	_, claimed = deduper.claim("b")
+	assert.True(t, claimed)
+	_, claimed = deduper.claim("c")
+	assert.True(t, claimed)
+	_, claimed = deduper.claim("d")
+	assert.True(t, claimed)
 	assert.Equal(t, 3, deduper.size())
-	assert.False(t, deduper.claim("d"))
+	_, claimed = deduper.claim("d")
+	assert.False(t, claimed)
+	_, claimed = deduper.claim("a")
+	assert.True(t, claimed, "FIFO overflow must evict the oldest claim")
 }
 
 func TestProjectViewDeduperConcurrentAccessIsBounded(t *testing.T) {
 	deduper := newProjectViewDeduper(time.Hour, time.Hour, 64, time.Now)
+	bounded := newProjectViewDeduper(time.Hour, time.Hour, 64, time.Now)
 	var accepted atomic.Int64
 	var waitGroup sync.WaitGroup
-	for range 200 {
+	for i := range 200 {
 		waitGroup.Go(func() {
-			if deduper.claim("same-key") {
+			if _, claimed := deduper.claim("same-key"); claimed {
 				accepted.Add(1)
 			}
+			_, _ = bounded.claim(fmt.Sprintf("unique-key-%d", i))
 		})
 	}
 	waitGroup.Wait()
 
 	assert.Equal(t, int64(1), accepted.Load())
-	assert.LessOrEqual(t, deduper.size(), 64)
+	assert.LessOrEqual(t, bounded.size(), 64)
+}
+
+func TestProjectViewDeduperReleaseRequiresCurrentClaimToken(t *testing.T) {
+	now := time.Unix(3500, 0)
+	deduper := newProjectViewDeduper(5*time.Second, time.Second, 8, func() time.Time { return now })
+
+	firstToken, claimed := deduper.claim("project:user")
+	require.True(t, claimed)
+	now = now.Add(5 * time.Second)
+	secondToken, claimed := deduper.claim("project:user")
+	require.True(t, claimed)
+	require.NotEqual(t, firstToken, secondToken)
+
+	deduper.release("project:user", firstToken)
+	_, claimed = deduper.claim("project:user")
+	assert.False(t, claimed, "an old request must not release the newer claim")
+
+	deduper.release("project:user", secondToken)
+	_, claimed = deduper.claim("project:user")
+	assert.True(t, claimed)
 }
 
 func TestProjectViewDedupWindowExpiresForRecordProjectView(t *testing.T) {
@@ -278,6 +313,16 @@ func TestProjectViewDedupWindowExpiresForRecordProjectView(t *testing.T) {
 }
 
 func TestProjectInteractionDatabaseMatrix(t *testing.T) {
+	previousDeduper := projectViewDeduper
+	projectViewDeduper = newProjectViewDeduper(
+		projectViewDedupWindow,
+		projectViewDedupCleanupPeriod,
+		projectViewDedupMaxEntries,
+		time.Now,
+	)
+	t.Cleanup(func() {
+		projectViewDeduper = previousDeduper
+	})
 	matrix := []struct {
 		name    string
 		dialect string
@@ -363,7 +408,8 @@ func TestProjectInteractionDatabaseMatrix(t *testing.T) {
 				Count(&activeLikes).Error)
 			assert.Equal(t, activeLikes, storedProject.LikeCount)
 
-			viewed, err := RecordProjectView(project.Id, "database-matrix-viewer-"+testCase.name)
+			viewerKey := fmt.Sprintf("database-matrix-viewer-%s-%d", testCase.name, time.Now().UnixNano())
+			viewed, err := RecordProjectView(project.Id, viewerKey)
 			require.NoError(t, err)
 			assert.True(t, viewed.Counted)
 			assert.Equal(t, int64(1), viewed.ViewCount)
