@@ -3,6 +3,7 @@ package model
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -355,7 +356,9 @@ func TestProjectPublicListPayload(t *testing.T) {
 	assert.Empty(t, listed.DocsUrl)
 	assert.Empty(t, listed.ContactUrl)
 	assert.Empty(t, listed.RecruitingRoles)
-	assert.NotEmpty(t, listed.SearchText)
+	assert.Empty(t, listed.SearchText)
+	assert.Empty(t, listed.TechStackKey)
+	assert.Empty(t, listed.TagsKey)
 	assert.Equal(t, category.Id, listed.Category.Id)
 	assert.Equal(t, category.Name, listed.Category.Name)
 	require.Len(t, listed.Members, 3)
@@ -602,6 +605,93 @@ func TestProjectPublicDescriptionBudgetMatrix(t *testing.T) {
 			var stored Project
 			require.NoError(t, db.First(&stored, valid.Id).Error)
 			assert.Len(t, stored.Description, ProjectDescriptionMaxBytes)
+
+			tooLargeSearch := Project{
+				OwnerId:           owner.Id,
+				CategoryId:        category.Id,
+				Title:             "Too Large Search",
+				Summary:           "Search budget boundary",
+				Description:       "Valid description",
+				TechStack:         strings.Repeat("a", ProjectSearchTextMaxBytes),
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+			}
+			assert.ErrorIs(t, db.Create(&tooLargeSearch).Error, ErrProjectSearchTextTooLong)
+
+			updateSearchErr := db.Model(&Project{}).
+				Where("id = ?", valid.Id).
+				Update("tech_stack", strings.Repeat("b", ProjectSearchTextMaxBytes)).Error
+			assert.ErrorIs(t, updateSearchErr, ErrProjectSearchTextTooLong)
+			require.NoError(t, db.First(&stored, valid.Id).Error)
+			assert.Empty(t, stored.TechStack)
+		})
+	}
+}
+
+func TestProjectPublicLegacyBudgetMigrationMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openProjectTestDB(t, dialect)
+			require.NoError(t, db.AutoMigrate(&User{}, &ProjectCategory{}))
+			require.NoError(t, db.Create(&User{
+				Id: 1, Username: "legacy-budget-owner-" + dialect, Password: "unused",
+				AffCode: "legacy-budget-owner-" + dialect,
+			}).Error)
+			require.NoError(t, db.Create(&ProjectCategory{
+				Id: 1, Name: "Legacy Budget " + dialect, Enabled: true,
+			}).Error)
+			legacyProjectSearchTableName = db.NamingStrategy.TableName("Project")
+			require.NoError(t, db.AutoMigrate(&legacyProjectSearchProject{}))
+
+			oversizedDescription := strings.Repeat("a", ProjectDescriptionMaxBytes) + "中"
+			descriptionLegacy := legacyProjectSearchProject{
+				OwnerId:           1,
+				CategoryId:        1,
+				Title:             "",
+				Summary:           "",
+				Description:       oversizedDescription,
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+			}
+			require.NoError(t, db.Create(&descriptionLegacy).Error)
+
+			largeListFields := legacyProjectSearchProject{
+				OwnerId:           1,
+				CategoryId:        1,
+				Title:             "Legacy large lists",
+				Summary:           "Search budget migration",
+				Description:       "Stored description remains unchanged",
+				TechStack:         strings.Repeat("a", 40*1024),
+				Tags:              strings.Repeat("b", 20*1024) + strings.Repeat("中", 15_000),
+				PublicationStatus: ProjectPublicationStatusPublished,
+				DevelopmentStatus: ProjectDevelopmentStatusMaintained,
+			}
+			require.NoError(t, db.Create(&largeListFields).Error)
+
+			require.NoError(t, migrateProjectSearchFields(db))
+			require.NoError(t, migrateProjectSearchFields(db))
+
+			var migratedDescription Project
+			require.NoError(t, db.Unscoped().First(&migratedDescription, descriptionLegacy.Id).Error)
+			assert.Equal(t, oversizedDescription, migratedDescription.Description)
+			assert.LessOrEqual(t, len([]byte(migratedDescription.SearchText)), ProjectSearchTextMaxBytes)
+			assert.Greater(t, len([]byte(migratedDescription.SearchText)), ProjectDescriptionMaxBytes)
+			assert.True(t, utf8.ValidString(migratedDescription.SearchText))
+
+			var migratedLists Project
+			require.NoError(t, db.Unscoped().First(&migratedLists, largeListFields.Id).Error)
+			assert.Equal(t, largeListFields.Description, migratedLists.Description)
+			assert.LessOrEqual(t, len([]byte(migratedLists.SearchText)), ProjectSearchTextMaxBytes)
+			assert.Greater(t, len([]byte(migratedLists.SearchText)), ProjectSearchTextMaxBytes-utf8.UTFMax)
+			assert.True(t, utf8.ValidString(migratedLists.SearchText))
+
+			descriptionStable := migratedDescription.SearchText
+			listsStable := migratedLists.SearchText
+			require.NoError(t, migrateProjectSearchFields(db))
+			require.NoError(t, db.Unscoped().First(&migratedDescription, descriptionLegacy.Id).Error)
+			require.NoError(t, db.Unscoped().First(&migratedLists, largeListFields.Id).Error)
+			assert.Equal(t, descriptionStable, migratedDescription.SearchText)
+			assert.Equal(t, listsStable, migratedLists.SearchText)
 		})
 	}
 }

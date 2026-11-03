@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"golang.org/x/text/cases"
@@ -347,7 +348,7 @@ func ListPublishedProjects(options ProjectListOptions) ([]Project, int64, error)
 		Select(
 			"id", "title", "summary", "cover_image_url", "tech_stack", "tags",
 			"publication_status", "development_status", "like_count", "view_count",
-			"created_at", "updated_at", "category_id", "search_text", "tech_stack_key", "tags_key",
+			"created_at", "updated_at", "category_id",
 		).
 		Preload("Category", func(db *gorm.DB) *gorm.DB {
 			return db.Select("id", "name", "description", "sort_order")
@@ -474,14 +475,29 @@ func migrateProjectSearchFields(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		for i := range projects {
 			project := &projects[i]
-			project.refreshSearchFields()
+			searchText, techStackKey, tagsKey, fullSearchTextBytes := projectMigrationSearchFields(project)
+			if project.SearchText == searchText &&
+				project.TechStackKey == techStackKey &&
+				project.TagsKey == tagsKey {
+				continue
+			}
+			if len([]byte(project.Description)) > ProjectDescriptionMaxBytes ||
+				fullSearchTextBytes > ProjectSearchTextMaxBytes {
+				common.SysError(common.LogText(
+					"project search migration sanitized oversized legacy project fields: project_id=%d description_bytes=%d full_search_text_bytes=%d saved_search_text_bytes=%d",
+					project.Id,
+					len([]byte(project.Description)),
+					fullSearchTextBytes,
+					len([]byte(searchText)),
+				))
+			}
 			if err := tx.Unscoped().
 				Model(&Project{}).
 				Where("id = ?", project.Id).
 				UpdateColumns(map[string]any{
-					"search_text":    project.SearchText,
-					"tech_stack_key": project.TechStackKey,
-					"tags_key":       project.TagsKey,
+					"search_text":    searchText,
+					"tech_stack_key": techStackKey,
+					"tags_key":       tagsKey,
 				}).Error; err != nil {
 				return err
 			}
@@ -493,11 +509,37 @@ func migrateProjectSearchFields(db *gorm.DB) error {
 func projectSearchMigrationComplete(projects []Project) bool {
 	for i := range projects {
 		project := projects[i]
-		if project.SearchText != projectSearchText(&project) ||
-			project.TechStackKey != projectTextListKey(project.TechStack) ||
-			project.TagsKey != projectTextListKey(project.Tags) {
+		searchText, techStackKey, tagsKey, _ := projectMigrationSearchFields(&project)
+		if project.SearchText != searchText ||
+			project.TechStackKey != techStackKey ||
+			project.TagsKey != tagsKey {
 			return false
 		}
 	}
 	return true
+}
+
+func projectMigrationSearchFields(project *Project) (string, string, string, int) {
+	searchText := projectSearchText(project)
+	fullSearchTextBytes := len([]byte(searchText))
+	if fullSearchTextBytes > ProjectSearchTextMaxBytes {
+		searchText = truncateProjectSearchText(searchText, ProjectSearchTextMaxBytes)
+	}
+	return searchText,
+		projectTextListKey(project.TechStack),
+		projectTextListKey(project.Tags),
+		fullSearchTextBytes
+}
+
+func truncateProjectSearchText(value string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(value) <= maxBytes {
+		return value
+	}
+	for maxBytes > 0 && !utf8.RuneStart(value[maxBytes]) {
+		maxBytes--
+	}
+	return value[:maxBytes]
 }
