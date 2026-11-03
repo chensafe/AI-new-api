@@ -111,6 +111,10 @@ export function UserAuthForm({
     isPasskeyLoading ||
     !passkeySupported ||
     (requiresLegalConsent && !agreedToLegal)
+  const hasUnifiedAuth = Boolean(
+    status?.unified_auth_enabled ?? status?.data?.unified_auth_enabled
+  )
+
   const hasWeChatLogin = Boolean(status?.wechat_login)
   const hasOAuthLogin = Boolean(
     status?.github_oauth ||
@@ -353,16 +357,16 @@ export function UserAuthForm({
 
         {passwordLoginEnabled && (
           <>
-            {/* Username Field */}
+            {/* Username / Student ID Field */}
             <FormField
               control={form.control}
               name='username'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{t('Username or Email')}</FormLabel>
+                  <FormLabel>{t('Username or Student ID')}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder={t('Enter your username or email')}
+                      placeholder={t('Enter your username or student ID')}
                       {...field}
                     />
                   </FormControl>
@@ -394,7 +398,11 @@ export function UserAuthForm({
                 </FormItem>
               )}
             />
+          </>
+        )}
 
+        {(hasUnifiedAuth || passwordLoginEnabled) && (
+          <>
             {/* Submit Button */}
             <Button
               type='submit'
@@ -418,7 +426,6 @@ export function UserAuthForm({
             )}
           </>
         )}
-
         <LegalConsent
           status={status}
           checked={agreedToLegal}

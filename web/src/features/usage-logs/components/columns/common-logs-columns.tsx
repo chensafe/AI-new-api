@@ -555,7 +555,8 @@ export function useCommonLogsColumns(
         {
           id: 'user',
           header: t('User'),
-          accessorFn: (row) => row.username,
+          accessorFn: (row) =>
+            [row.display_name, row.username].filter(Boolean).join(' '),
           cell: function UserCell({ row }) {
             const {
               sensitiveVisible,
@@ -565,6 +566,12 @@ export function useCommonLogsColumns(
             const log = row.original
 
             if (!log.username) return null
+            const displayName = log.display_name || log.username
+            const studentId = log.username
+            const tooltipText =
+              displayName === studentId
+                ? displayName
+                : `${displayName} (${studentId})`
 
             return (
               <button
@@ -584,12 +591,12 @@ export function useCommonLogsColumns(
                     )}
                     style={
                       sensitiveVisible
-                        ? getUserAvatarStyle(log.username)
+                        ? getUserAvatarStyle(displayName)
                         : undefined
                     }
                   >
                     {sensitiveVisible
-                      ? getUserAvatarFallback(log.username)
+                      ? getUserAvatarFallback(displayName)
                       : '•'}
                   </AvatarFallback>
                 </Avatar>
@@ -597,13 +604,28 @@ export function useCommonLogsColumns(
                   <Tooltip>
                     <TooltipTrigger
                       render={
-                        <span className='text-muted-foreground max-w-[100px] truncate text-sm hover:underline' />
+                        <div className='flex max-w-[140px] min-w-0 flex-col hover:underline' />
                       }
                     >
-                      {sensitiveVisible ? log.username : '••••'}
+                      {sensitiveVisible ? (
+                        <>
+                          <span className='text-foreground truncate text-sm'>
+                            {displayName}
+                          </span>
+                          {displayName !== studentId && (
+                            <span className='text-muted-foreground truncate text-xs'>
+                              {studentId}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className='text-muted-foreground text-sm'>
+                          ••••
+                        </span>
+                      )}
                     </TooltipTrigger>
-                    {sensitiveVisible && log.username.length > 12 && (
-                      <TooltipContent side='top'>{log.username}</TooltipContent>
+                    {sensitiveVisible && tooltipText.length > 12 && (
+                      <TooltipContent side='top'>{tooltipText}</TooltipContent>
                     )}
                   </Tooltip>
                 </TooltipProvider>

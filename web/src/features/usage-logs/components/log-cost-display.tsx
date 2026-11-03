@@ -97,7 +97,7 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
     props.showBillingSource &&
     props.other?.billing_source === 'wallet'
   ) {
-    source = t('Wallet')
+    source = t('Balance')
   }
 
   return (

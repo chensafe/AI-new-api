@@ -29,6 +29,10 @@ export function SignIn() {
   const { t } = useTranslation()
   const { redirect } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()
+  const unifiedAuthRegisterUrl =
+    (status?.unified_auth_register_url ??
+      status?.data?.unified_auth_register_url ??
+      '') || undefined
 
   return (
     <AuthLayout>
@@ -38,7 +42,21 @@ export function SignIn() {
             {t('Sign in')}
           </h2>
           {!status?.self_use_mode_enabled &&
-            status?.register_enabled !== false && (
+            status?.register_enabled !== false &&
+            (unifiedAuthRegisterUrl ? (
+              <p className='text-muted-foreground text-left text-sm sm:text-base'>
+                {t("Don't have an account?")}{' '}
+                <a
+                  href={unifiedAuthRegisterUrl}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                  className='hover:text-primary font-medium underline underline-offset-4'
+                >
+                  {t('Register via the unified authentication platform')}
+                </a>
+                .
+              </p>
+            ) : (
               <p className='text-muted-foreground text-left text-sm sm:text-base'>
                 {t("Don't have an account?")}{' '}
                 <Link
@@ -49,7 +67,7 @@ export function SignIn() {
                 </Link>
                 .
               </p>
-            )}
+            ))}
         </div>
 
         <UserAuthForm redirectTo={redirect} />

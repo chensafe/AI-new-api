@@ -43,7 +43,7 @@ describe('log cost display', () => {
   beforeAll(() => {
     i18next.addResourceBundle('en', 'translation', {
       Subscription: 'Subscription',
-      Wallet: 'Wallet',
+      Balance: 'Balance',
       'Includes tool-call surcharge': 'Includes tool-call surcharge',
     })
   })
@@ -89,8 +89,8 @@ describe('log cost display', () => {
     })
 
     expect(screen.getByText('$0.01')).toBeVisible()
-    expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
-    expect(screen.queryByText('Wallet')).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Balance' })).toBeVisible()
+    expect(screen.queryByText('Balance')).not.toBeInTheDocument()
     expect(screen.queryByText('Subscription')).not.toBeInTheDocument()
   })
 
@@ -102,7 +102,7 @@ describe('log cost display', () => {
     })
 
     expect(screen.getByText('$0.01')).toBeVisible()
-    expect(screen.queryByText('Wallet')).not.toBeInTheDocument()
+    expect(screen.queryByText('Balance')).not.toBeInTheDocument()
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
   })
 
@@ -115,14 +115,16 @@ describe('log cost display', () => {
 
     expect(screen.getByText('$0.025')).toBeVisible()
     expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
-    expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('img', { name: 'Balance' })
+    ).not.toBeInTheDocument()
   })
 
   test('keeps legacy cost visible without inventing a funding source', () => {
     renderCost({ quota: 5000, other: null })
 
     expect(screen.getByText('$0.01')).toBeVisible()
-    expect(screen.queryByText('Wallet')).not.toBeInTheDocument()
+    expect(screen.queryByText('Balance')).not.toBeInTheDocument()
     expect(screen.queryByText('Subscription')).not.toBeInTheDocument()
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
   })
@@ -149,7 +151,7 @@ describe('log cost display', () => {
 
   test.each([
     { source: 'subscription', label: 'Subscription' },
-    { source: 'wallet', label: 'Wallet' },
+    { source: 'wallet', label: 'Balance' },
   ])(
     'vertically centers the $source icon within its container',
     ({ source, label }) => {
@@ -170,7 +172,7 @@ describe('log cost display', () => {
 
   test.each([
     { source: 'subscription', label: 'Subscription' },
-    { source: 'wallet', label: 'Wallet' },
+    { source: 'wallet', label: 'Balance' },
   ])(
     'reveals the $source label on hover and keyboard focus',
     async ({ source, label }) => {

@@ -91,10 +91,12 @@ type User struct {
 	OidcId               string                     `json:"oidc_id" gorm:"column:oidc_id;index"`
 	WeChatId             string                     `json:"wechat_id" gorm:"column:wechat_id;index"`
 	TelegramId           string                     `json:"telegram_id" gorm:"column:telegram_id;index"`
+	StudentId            string                     `json:"student_id" gorm:"column:student_id;index" validate:"max=64"`
 	VerificationCode     string                     `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!
 	AccessToken          *string                    `json:"-" gorm:"type:char(32);column:access_token;uniqueIndex"` // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 	AccessTokenCreatedAt *int64                     `json:"-" gorm:"type:bigint;column:access_token_created_at"`    // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 	Quota                int                        `json:"quota" gorm:"type:int;default:0"`
+	QuotaGrantMode       int                        `json:"quota_grant_mode" gorm:"type:int;default:0;column:quota_grant_mode"`
 	UsedQuota            int                        `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
 	RequestCount         int                        `json:"request_count" gorm:"type:int;default:0;"`               // request number
 	Group                string                     `json:"group" gorm:"type:varchar(64);default:'default'"`
@@ -1535,4 +1537,34 @@ func RootUserExists() bool {
 		return false
 	}
 	return true
+}
+
+func GetUserByStudentId(studentId string) (*User, error) {
+	if studentId == "" {
+		return nil, errors.New("student id is empty")
+	}
+	var user User
+	err := DB.Where("student_id = ?", studentId).First(&user).Error
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+// FormatStudentKey 将统一认证平台数据库 ID 转换为本系统存储的稳定绑定标识。
+func FormatStudentKey(platformId int64) string {
+	return "unified-" + strconv.FormatInt(platformId, 10)
+}
+
+// GetUserByUsernameOrEmail 按用户名或邮箱查找本地用户（用于登录前的账号来源判断）。
+func GetUserByUsernameOrEmail(username string) (*User, error) {
+	if strings.TrimSpace(username) == "" {
+		return nil, errors.New("username is empty")
+	}
+	var user User
+	err := DB.Where("username = ? OR email = ?", strings.TrimSpace(username), strings.TrimSpace(username)).First(&user).Error
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
 }

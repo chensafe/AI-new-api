@@ -86,7 +86,6 @@ export function Security() {
               action='password'
               username={profile.username}
               hasPassword={profile.has_password}
-              onUpdate={refreshProfile}
             />
             <TitledCard
               title={t('Account Bindings')}

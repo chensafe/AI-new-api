@@ -471,6 +471,22 @@ export interface GetLogStatsResponse {
   data?: LogStatistics
 }
 
+export interface UserUsageSummary {
+  user_id: number
+  name: string
+  student_id: string
+  input_tokens: number
+  cache_hit_tokens: number
+  output_tokens: number
+  total_tokens: number
+}
+
+export interface GetUserUsageResponse {
+  success: boolean
+  message?: string
+  data?: UserUsageSummary[]
+}
+
 // ============================================================================
 // Drawing Log Types
 // ============================================================================

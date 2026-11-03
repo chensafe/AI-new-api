@@ -132,7 +132,7 @@ it('hides Export from users when the administrator turned user export off', asyn
   })
 
   await screen.findByRole('heading', { name: 'Common Logs' })
-  expect(screen.queryByRole('button', { name: 'Export' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Export logs' })).toBeNull()
 })
 
 it('keeps Export for administrators when user export is off', async () => {
@@ -142,7 +142,9 @@ it('keeps Export for administrators when user export is off', async () => {
     search: recentRange(),
   })
 
-  expect(await screen.findByRole('button', { name: 'Export' })).toBeVisible()
+  expect(
+    await screen.findByRole('button', { name: 'Export logs' })
+  ).toBeVisible()
 })
 
 it('blocks a range longer than the configured limit before any request', async () => {
@@ -154,7 +156,7 @@ it('blocks a range longer than the configured limit before any request', async (
     search: { startTime: Date.now() - 10 * DAY_MS, endTime: Date.now() },
   })
 
-  await user.click(await screen.findByRole('button', { name: 'Export' }))
+  await user.click(await screen.findByRole('button', { name: 'Export logs' }))
 
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'The time range cannot exceed 7 days'
@@ -196,7 +198,7 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   const range = recentRange()
   renderExport({ role: ROLE.USER, search: { ...range, model: 'gpt-4o' } })
 
-  await user.click(await screen.findByRole('button', { name: 'Export' }))
+  await user.click(await screen.findByRole('button', { name: 'Export logs' }))
   await user.click(
     within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
   )
@@ -234,7 +236,7 @@ it('reports a server refusal and keeps the dialog open without a download', asyn
   const user = userEvent.setup()
   renderExport({ role: ROLE.ADMIN, search: recentRange() })
 
-  await user.click(await screen.findByRole('button', { name: 'Export' }))
+  await user.click(await screen.findByRole('button', { name: 'Export logs' }))
   await user.click(
     within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
   )
@@ -265,7 +267,7 @@ it('treats a stream that ends without the success line as a failed export', asyn
   const user = userEvent.setup()
   renderExport({ role: ROLE.ADMIN, search: recentRange() })
 
-  await user.click(await screen.findByRole('button', { name: 'Export' }))
+  await user.click(await screen.findByRole('button', { name: 'Export logs' }))
   await user.click(
     within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
   )

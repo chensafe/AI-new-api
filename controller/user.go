@@ -91,6 +91,13 @@ func Login(c *gin.Context) {
 		case errors.Is(err, model.ErrUserEmptyCredentials):
 			common.ApiErrorT(c, "Invalid parameters")
 		default:
+			// 优先对比本地数据库：本地账号（管理员等未关联统一认证的账号）
+			// 保持原有本地登录语义；未关联的账号不存在或学生关联账号
+			// 本地无密码时，转统一认证平台校验学生身份。
+			if shouldFallbackToUnifiedAuth(username) {
+				unifiedStudentLoginFlow(c, username, password)
+				return
+			}
 			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
 		}
 		return
@@ -99,12 +106,28 @@ func Login(c *gin.Context) {
 	setupLogin(&user, nil, c)
 }
 
+// shouldFallbackToUnifiedAuth 判断本地登录失败后是否尝试统一认证学生登录。
+func shouldFallbackToUnifiedAuth(username string) bool {
+	if service.UnifiedAuthBaseURL == "" || !studentIdPattern.MatchString(username) {
+		return false
+	}
+	localUser, err := model.GetUserByUsernameOrEmail(username)
+	if err != nil {
+		// 本地不存在该账号：交给统一认证判断是否是学生。
+		return errors.Is(err, gorm.ErrRecordNotFound)
+	}
+	// 本地账号已关联统一认证（学生账号本地无密码）：走统一认证。
+	return localUser.StudentId != ""
+}
+
 // loginMethodFromContext 根据请求路径推导登录方式，用于登录审计日志。
 func loginMethodFromContext(c *gin.Context) string {
 	if method := c.GetString("login_method"); method != "" {
 		return method
 	}
 	switch c.FullPath() {
+	case "/api/user/login/student":
+		return "unified_student"
 	case "/api/user/login":
 		return "password"
 	case "/api/user/login/2fa":
@@ -1099,6 +1122,10 @@ func ManageUser(c *gin.Context) {
 	}
 	if req.Action == "add_quota" {
 		manageUserQuota(c, req)
+		return
+	}
+	if req.Action == "quota_grant_mode" {
+		manageUserQuotaGrantMode(c, req)
 		return
 	}
 	user := model.User{

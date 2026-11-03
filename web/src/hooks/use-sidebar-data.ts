@@ -23,6 +23,7 @@ import {
   CreditCard,
   FileText,
   FlaskConical,
+  Gift,
   Key,
   LayoutDashboard,
   ListTodo,
@@ -112,7 +113,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         title: t('Personal'),
         items: [
           {
-            title: t('Wallet'),
+            title: t('Balance'),
             url: '/wallet',
             icon: Wallet,
           },
@@ -156,6 +157,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Subscriptions'),
             url: '/subscriptions',
             icon: CreditCard,
+          },
+          {
+            title: t('Quota Grants'),
+            url: '/quota-grants',
+            icon: Gift,
+            requiredRole: ROLE.SUPER_ADMIN,
           },
           {
             title: t('System Info'),
