@@ -96,7 +96,7 @@ func TestProjectCategoryCreateRejectsDuplicateNormalizedName(t *testing.T) {
 	first := callProjectCategoryHandler(t, CreateProjectCategory, http.MethodPost, "/api/project/admin/categories", map[string]any{"name": "AI Tools"}, 0)
 	require.Contains(t, first.Body.String(), `"success":true`)
 
-	duplicate := callProjectCategoryHandler(t, CreateProjectCategory, http.MethodPost, "/api/project/admin/categories", map[string]any{"name": " AI   Tools "}, 0)
+	duplicate := callProjectCategoryHandler(t, CreateProjectCategory, http.MethodPost, "/api/project/admin/categories", map[string]any{"name": " AI   TOOLS "}, 0)
 	var response projectCategoryResponse
 	require.NoError(t, common.Unmarshal(duplicate.Body.Bytes(), &response), duplicate.Body.String())
 	assert.False(t, response.Success)
@@ -164,13 +164,66 @@ func TestProjectCategoryUpdateRejectsDuplicateName(t *testing.T) {
 	require.NoError(t, db.Create(&categories).Error)
 
 	recorder := callProjectCategoryHandler(t, UpdateProjectCategory, http.MethodPut, "/api/project/admin/categories/"+strconv.Itoa(categories[1].Id), map[string]any{
-		"name": " Tools ",
+		"name": " tools ",
 	}, categories[1].Id)
 
 	var response projectCategoryResponse
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
 	assert.False(t, response.Success)
 	assert.Equal(t, ProjectCategoryNameExistsMessage, response.MessageKey)
+}
+
+func TestProjectCategoryUpdateReturnsNotFoundWhenRowDisappears(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectCategoryTestDB(t, "sqlite", "")
+	category := model.ProjectCategory{Name: "Disappearing", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+
+	callbackName := "project_category_delete_during_update"
+	deleted := false
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
+		if deleted || tx.Statement.Table != "project_categories" {
+			return
+		}
+		deleted = true
+		require.NoError(t, tx.Exec("DELETE FROM project_categories WHERE id = ?", category.Id).Error)
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, db.Callback().Update().Remove(callbackName))
+	})
+
+	recorder := callProjectCategoryHandler(t, UpdateProjectCategory, http.MethodPut, "/api/project/admin/categories/"+strconv.Itoa(category.Id), map[string]any{
+		"name": "Disappeared",
+	}, category.Id)
+	var response projectCategoryResponse
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+	assert.False(t, response.Success)
+	assert.Equal(t, ProjectCategoryNotFoundMessage, response.MessageKey)
+}
+
+func TestProjectCategoryUpdateMapsDriverDuplicateConflict(t *testing.T) {
+	db := useProjectCategoryTestDB(t, "sqlite", "")
+	category := model.ProjectCategory{Name: "Original", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+
+	callbackName := "project_category_insert_duplicate_during_update"
+	inserted := false
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
+		if inserted || tx.Statement.Table != "project_categories" {
+			return
+		}
+		inserted = true
+		require.NoError(t, tx.Exec(
+			"INSERT INTO project_categories (name, name_key, description, sort_order, enabled, created_at, updated_at) VALUES (?, ?, '', 0, ?, 1, 1)",
+			"Target", model.ProjectCategoryNameKey("Target"), true,
+		).Error)
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, db.Callback().Update().Remove(callbackName))
+	})
+
+	category.Name = "Target"
+	assert.ErrorIs(t, model.UpdateProjectCategory(&category), model.ErrProjectCategoryNameExists)
 }
 
 func TestProjectCategoryDeleteRejectsCategoryWithProjects(t *testing.T) {
@@ -262,9 +315,17 @@ func TestProjectCategoryDatabaseMatrix(t *testing.T) {
 			categoryID := response.Data.Id
 
 			duplicate := callProjectCategoryHandler(t, CreateProjectCategory, http.MethodPost, "/api/project/admin/categories", map[string]any{
-				"name": "Matrix Category",
+				"name": "matrix CATEGORY",
 			}, 0)
 			require.NoError(t, common.Unmarshal(duplicate.Body.Bytes(), &response), duplicate.Body.String())
+			assert.Equal(t, ProjectCategoryNameExistsMessage, response.MessageKey)
+
+			other := model.ProjectCategory{Name: "Matrix Libraries", Enabled: true}
+			require.NoError(t, db.Create(&other).Error)
+			duplicateUpdate := callProjectCategoryHandler(t, UpdateProjectCategory, http.MethodPut, "/api/project/admin/categories/"+strconv.Itoa(other.Id), map[string]any{
+				"name": " matrix   category ",
+			}, other.Id)
+			require.NoError(t, common.Unmarshal(duplicateUpdate.Body.Bytes(), &response), duplicateUpdate.Body.String())
 			assert.Equal(t, ProjectCategoryNameExistsMessage, response.MessageKey)
 
 			updated := callProjectCategoryHandler(t, UpdateProjectCategory, http.MethodPut, "/api/project/admin/categories/"+strconv.Itoa(categoryID), map[string]any{

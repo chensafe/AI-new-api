@@ -5,6 +5,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	sqlitedriver "github.com/glebarez/go-sqlite"
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 )
 
@@ -15,10 +20,50 @@ var (
 	ErrProjectCategoryNameTooLong  = errors.New("project category name is too long")
 	ErrProjectCategoryNameExists   = errors.New("project category name already exists")
 	ErrProjectCategoryInUse        = errors.New("project category is still in use")
+	projectCategoryNameFolder      = cases.Fold()
 )
 
 func NormalizeProjectCategoryName(name string) string {
 	return strings.Join(strings.Fields(name), " ")
+}
+
+// ProjectCategoryNameKey is the cross-database uniqueness key. NFKC handles
+// compatibility forms, whitespace is collapsed, and case folding makes
+// "Tools", "tools", and full-width variants collide consistently.
+func ProjectCategoryNameKey(name string) string {
+	return projectCategoryNameFolder.String(norm.NFKC.String(NormalizeProjectCategoryName(name)))
+}
+
+func migrateProjectCategoryNameKey(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable(&ProjectCategory{}) {
+		return nil
+	}
+	if !db.Migrator().HasColumn(&ProjectCategory{}, "NameKey") {
+		if err := db.Migrator().AddColumn(&ProjectCategory{}, "NameKey"); err != nil {
+			return err
+		}
+	}
+	var categories []ProjectCategory
+	if err := db.Unscoped().
+		Select("id", "name").
+		Where("name_key IS NULL OR name_key = ''").
+		Find(&categories).Error; err != nil {
+		return err
+	}
+	for _, category := range categories {
+		if err := db.Unscoped().
+			Model(&ProjectCategory{}).
+			Where("id = ?", category.Id).
+			UpdateColumn("name_key", ProjectCategoryNameKey(category.Name)).Error; err != nil {
+			return err
+		}
+	}
+	if db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name") {
+		if err := db.Migrator().DropIndex(&ProjectCategory{}, "idx_project_categories_name"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateProjectCategory(category *ProjectCategory) error {
@@ -29,7 +74,12 @@ func validateProjectCategory(category *ProjectCategory) error {
 	if utf8.RuneCountInString(category.Name) > projectCategoryNameMaxLength {
 		return ErrProjectCategoryNameTooLong
 	}
+	category.NameKey = ProjectCategoryNameKey(category.Name)
 	return nil
+}
+
+func (category *ProjectCategory) BeforeSave(_ *gorm.DB) error {
+	return validateProjectCategory(category)
 }
 
 func ListProjectCategories() ([]ProjectCategory, error) {
@@ -50,17 +100,16 @@ func CreateProjectCategory(category *ProjectCategory) error {
 	if err := validateProjectCategory(category); err != nil {
 		return err
 	}
-	var existing ProjectCategory
-	err := DB.Unscoped().Where("name = ?", category.Name).First(&existing).Error
-	if err == nil {
-		return ErrProjectCategoryNameExists
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	exists, err := projectCategoryNameKeyExists(DB, category.NameKey, 0)
+	if err != nil {
 		return err
 	}
+	if exists {
+		return ErrProjectCategoryNameExists
+	}
 	if err := DB.Create(category).Error; err != nil {
-		var count int64
-		if countErr := DB.Unscoped().Model(&ProjectCategory{}).Where("name = ?", category.Name).Count(&count).Error; countErr == nil && count > 0 {
+		exists, countErr := projectCategoryNameKeyExists(DB, category.NameKey, 0)
+		if (countErr == nil && exists) || isProjectCategoryNameKeyConflict(err) {
 			return ErrProjectCategoryNameExists
 		}
 		return err
@@ -72,20 +121,46 @@ func UpdateProjectCategory(category *ProjectCategory) error {
 	if err := validateProjectCategory(category); err != nil {
 		return err
 	}
-	var count int64
-	if err := DB.Unscoped().
-		Model(&ProjectCategory{}).
-		Where("name = ? AND id <> ?", category.Name, category.Id).
-		Count(&count).Error; err != nil {
-		return err
+	if category.Id <= 0 {
+		return gorm.ErrRecordNotFound
 	}
-	if count > 0 {
-		return ErrProjectCategoryNameExists
-	}
-	return DB.Model(&ProjectCategory{}).
-		Where("id = ?", category.Id).
-		Select("name", "description", "sort_order", "enabled").
-		Updates(category).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var existing ProjectCategory
+		if err := lockForUpdate(tx).First(&existing, category.Id).Error; err != nil {
+			return err
+		}
+		exists, err := projectCategoryNameKeyExists(tx, category.NameKey, category.Id)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return ErrProjectCategoryNameExists
+		}
+		var result *gorm.DB
+		updateErr := tx.Transaction(func(updateTx *gorm.DB) error {
+			result = updateTx.Model(&existing).
+				Select("name", "name_key", "description", "sort_order", "enabled").
+				Updates(category)
+			return result.Error
+		})
+		if updateErr != nil {
+			exists, countErr := projectCategoryNameKeyExists(tx, category.NameKey, category.Id)
+			if (countErr == nil && exists) || isProjectCategoryNameKeyConflict(updateErr) {
+				return ErrProjectCategoryNameExists
+			}
+			return updateErr
+		}
+		if result.RowsAffected == 0 {
+			var count int64
+			if err := tx.Model(&ProjectCategory{}).Where("id = ?", category.Id).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				return gorm.ErrRecordNotFound
+			}
+		}
+		return nil
+	})
 }
 
 func DeleteProjectCategory(id int) error {
@@ -106,4 +181,35 @@ func DeleteProjectCategory(id int) error {
 		}
 		return tx.Unscoped().Delete(&category).Error
 	})
+}
+
+func projectCategoryNameKeyExists(tx *gorm.DB, nameKey string, excludeID int) (bool, error) {
+	query := tx.Unscoped().Model(&ProjectCategory{}).Where("name_key = ?", nameKey)
+	if excludeID > 0 {
+		query = query.Where("id <> ?", excludeID)
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func isProjectCategoryNameKeyConflict(err error) bool {
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1062
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505"
+	}
+	var sqliteErr *sqlitedriver.Error
+	if errors.As(err, &sqliteErr) {
+		return sqliteErr.Code() == 2067
+	}
+	return false
 }

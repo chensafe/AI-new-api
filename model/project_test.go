@@ -27,6 +27,57 @@ func TestProjectModelConstants(t *testing.T) {
 	assert.Equal(t, ProjectDevelopmentStatus("archived"), ProjectDevelopmentStatusArchived)
 }
 
+func TestProjectCategoryNameKeyCanonicalization(t *testing.T) {
+	assert.Equal(t, "ＡＩ Tools", NormalizeProjectCategoryName("  ＡＩ   Tools  "))
+	assert.Equal(t, "ai tools", ProjectCategoryNameKey("  ＡＩ   Tools  "))
+	assert.Equal(t, ProjectCategoryNameKey("Tools"), ProjectCategoryNameKey("ＴＯＯＬＳ"))
+}
+
+type legacyProjectCategory struct {
+	Id          int            `gorm:"primaryKey"`
+	Name        string         `gorm:"size:80;not null;uniqueIndex"`
+	Description string         `gorm:"type:text"`
+	SortOrder   int            `gorm:"not null;default:0;index"`
+	Enabled     bool           `gorm:"not null"`
+	CreatedAt   int64          `gorm:"autoCreateTime"`
+	UpdatedAt   int64          `gorm:"autoUpdateTime"`
+	DeletedAt   gorm.DeletedAt `gorm:"index"`
+}
+
+var legacyProjectCategoryTableName string
+
+func (legacyProjectCategory) TableName() string {
+	return legacyProjectCategoryTableName
+}
+
+func TestProjectCategoryNameKeyMigration(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openProjectTestDB(t, dialect)
+			legacyProjectCategoryTableName = db.NamingStrategy.TableName("ProjectCategory")
+			require.NoError(t, db.AutoMigrate(&legacyProjectCategory{}))
+			require.NoError(t, db.Create(&legacyProjectCategory{Name: "Tools", Enabled: true}).Error)
+
+			require.NoError(t, migrateProjectCategoryNameKey(db))
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&ProjectCategory{}))
+			}
+
+			var category ProjectCategory
+			require.NoError(t, db.Unscoped().First(&category).Error)
+			assert.Equal(t, "tools", category.NameKey)
+			assert.True(t, db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name_key"))
+			assert.False(t, db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name"))
+
+			previousDB := DB
+			DB = db
+			t.Cleanup(func() { DB = previousDB })
+			duplicate := ProjectCategory{Name: "tools", Enabled: true}
+			assert.ErrorIs(t, CreateProjectCategory(&duplicate), ErrProjectCategoryNameExists)
+		})
+	}
+}
+
 func TestProjectModelRelationsAndTimestamps(t *testing.T) {
 	db := openProjectTestDB(t, "sqlite")
 	migrateProjectTestModels(t, db)
@@ -117,6 +168,7 @@ func TestProjectModelIndexesAndUniqueLike(t *testing.T) {
 	} {
 		assert.True(t, db.Migrator().HasIndex(&Project{}, indexName), indexName)
 	}
+	require.True(t, db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name_key"))
 	require.True(t, db.Migrator().HasIndex(&ProjectLike{}, "idx_project_likes_project_user"))
 
 	var columns []struct {
@@ -141,11 +193,17 @@ func TestProjectDatabaseMatrix(t *testing.T) {
 		t.Run(dialect, func(t *testing.T) {
 			db := openProjectTestDB(t, dialect)
 			migrateProjectTestModels(t, db)
+			previousDB := DB
+			DB = db
+			t.Cleanup(func() { DB = previousDB })
 
 			owner := User{Username: "matrixowner", Password: "hash", AffCode: "matrix-owner-aff"}
 			require.NoError(t, db.Create(&owner).Error)
 			category := ProjectCategory{Name: "Database Matrix", Enabled: true}
-			require.NoError(t, db.Create(&category).Error)
+			require.NoError(t, CreateProjectCategory(&category))
+			assert.Equal(t, "database matrix", category.NameKey)
+			duplicate := ProjectCategory{Name: " database   MATRIX ", Enabled: true}
+			assert.ErrorIs(t, CreateProjectCategory(&duplicate), ErrProjectCategoryNameExists)
 			project := Project{
 				OwnerId:           owner.Id,
 				CategoryId:        category.Id,
