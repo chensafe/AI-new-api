@@ -1,0 +1,246 @@
+package model
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
+)
+
+func TestProjectModelConstants(t *testing.T) {
+	assert.Equal(t, ProjectPublicationStatus("draft"), ProjectPublicationStatusDraft)
+	assert.Equal(t, ProjectPublicationStatus("published"), ProjectPublicationStatusPublished)
+	assert.Equal(t, ProjectPublicationStatus("unlisted"), ProjectPublicationStatusUnlisted)
+	assert.Equal(t, ProjectDevelopmentStatus("recruiting"), ProjectDevelopmentStatusRecruiting)
+	assert.Equal(t, ProjectDevelopmentStatus("developing"), ProjectDevelopmentStatusDeveloping)
+	assert.Equal(t, ProjectDevelopmentStatus("maintained"), ProjectDevelopmentStatusMaintained)
+	assert.Equal(t, ProjectDevelopmentStatus("archived"), ProjectDevelopmentStatusArchived)
+}
+
+func TestProjectModelRelationsAndTimestamps(t *testing.T) {
+	db := openProjectTestDB(t, "sqlite")
+	migrateProjectTestModels(t, db)
+
+	owner := User{Username: "powner", Password: "hash", DisplayName: "Owner", AffCode: "powner-aff"}
+	memberUser := User{Username: "pmember", Password: "hash", DisplayName: "Member", AffCode: "pmember-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&memberUser).Error)
+
+	category := ProjectCategory{Name: "AI Tools", Description: "Developer tools", SortOrder: 10, Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	require.Positive(t, category.CreatedAt)
+	require.Positive(t, category.UpdatedAt)
+	project := Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Project Atlas",
+		Summary:           "A collaborative AI project",
+		Description:       "# Project Atlas",
+		PublicationStatus: ProjectPublicationStatusPublished,
+		DevelopmentStatus: ProjectDevelopmentStatusDeveloping,
+		TechStack:         `["Go","React"]`,
+		Tags:              `["AI","developer-tools"]`,
+	}
+	require.NoError(t, db.Create(&project).Error)
+	require.Positive(t, project.CreatedAt)
+	require.Positive(t, project.UpdatedAt)
+
+	member := ProjectMember{
+		ProjectId: project.Id,
+		UserId:    memberUser.Id,
+		Name:      "Member",
+		StudentId: "2401170103",
+		Role:      "Maintainer",
+	}
+	image := ProjectImage{ProjectId: project.Id, Url: "/project-images/cover.webp", SortOrder: 0}
+	like := ProjectLike{ProjectId: project.Id, UserId: owner.Id}
+	require.NoError(t, db.Create(&member).Error)
+	require.NoError(t, db.Create(&image).Error)
+	require.NoError(t, db.Create(&like).Error)
+	assert.Positive(t, member.CreatedAt)
+	assert.Positive(t, member.UpdatedAt)
+	assert.Positive(t, image.CreatedAt)
+	assert.Positive(t, image.UpdatedAt)
+	assert.Positive(t, like.CreatedAt)
+	assert.Positive(t, like.UpdatedAt)
+
+	var loaded Project
+	require.NoError(t, db.
+		Preload("Owner").
+		Preload("Category").
+		Preload("Members").
+		Preload("Images").
+		Preload("Likes").
+		First(&loaded, project.Id).Error)
+	assert.Equal(t, owner.Username, loaded.Owner.Username)
+	assert.Equal(t, category.Name, loaded.Category.Name)
+	require.Len(t, loaded.Members, 1)
+	require.Len(t, loaded.Images, 1)
+	require.Len(t, loaded.Likes, 1)
+	assert.Equal(t, memberUser.Id, loaded.Members[0].UserId)
+	assert.Equal(t, image.Url, loaded.Images[0].Url)
+	assert.Equal(t, owner.Id, loaded.Likes[0].UserId)
+
+	require.NoError(t, db.Model(&Project{}).Where("id = ?", project.Id).UpdateColumn("updated_at", 100).Error)
+	require.NoError(t, db.Model(&Project{}).Where("id = ?", project.Id).Update("summary", "Updated summary").Error)
+	var updated Project
+	require.NoError(t, db.First(&updated, project.Id).Error)
+	assert.Greater(t, updated.UpdatedAt, int64(100))
+
+	require.NoError(t, db.Delete(&updated).Error)
+	var deleted Project
+	require.ErrorIs(t, db.First(&deleted, project.Id).Error, gorm.ErrRecordNotFound)
+	require.NoError(t, db.Unscoped().First(&deleted, project.Id).Error)
+	assert.True(t, deleted.DeletedAt.Valid)
+}
+
+func TestProjectModelIndexesAndUniqueLike(t *testing.T) {
+	db := openProjectTestDB(t, "sqlite")
+	migrateProjectTestModels(t, db)
+
+	for _, indexName := range []string{
+		"idx_projects_owner_id",
+		"idx_projects_category_id",
+		"idx_projects_publication_status",
+		"idx_projects_development_status",
+		"idx_projects_created_at",
+	} {
+		assert.True(t, db.Migrator().HasIndex(&Project{}, indexName), indexName)
+	}
+	require.True(t, db.Migrator().HasIndex(&ProjectLike{}, "idx_project_likes_project_user"))
+
+	var columns []struct {
+		Name string `gorm:"column:name"`
+	}
+	require.NoError(t, db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", "idx_project_likes_project_user").Scan(&columns).Error)
+	require.Len(t, columns, 2)
+	assert.Equal(t, []string{"project_id", "user_id"}, []string{columns[0].Name, columns[1].Name})
+
+	owner := User{Username: "pliker", Password: "hash", AffCode: "pliker-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := ProjectCategory{Name: "Likes", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := Project{OwnerId: owner.Id, CategoryId: category.Id, Title: "Like test", PublicationStatus: ProjectPublicationStatusPublished, DevelopmentStatus: ProjectDevelopmentStatusMaintained}
+	require.NoError(t, db.Create(&project).Error)
+	require.NoError(t, db.Create(&ProjectLike{ProjectId: project.Id, UserId: owner.Id}).Error)
+	assert.Error(t, db.Create(&ProjectLike{ProjectId: project.Id, UserId: owner.Id}).Error)
+}
+
+func TestProjectDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openProjectTestDB(t, dialect)
+			migrateProjectTestModels(t, db)
+
+			owner := User{Username: "matrixowner", Password: "hash", AffCode: "matrix-owner-aff"}
+			require.NoError(t, db.Create(&owner).Error)
+			category := ProjectCategory{Name: "Database Matrix", Enabled: true}
+			require.NoError(t, db.Create(&category).Error)
+			project := Project{
+				OwnerId:           owner.Id,
+				CategoryId:        category.Id,
+				Title:             "Matrix project",
+				PublicationStatus: ProjectPublicationStatusDraft,
+				DevelopmentStatus: ProjectDevelopmentStatusRecruiting,
+			}
+			require.NoError(t, db.Create(&project).Error)
+			require.NoError(t, db.Create(&ProjectMember{ProjectId: project.Id, UserId: owner.Id, Name: "Owner", Role: "Lead"}).Error)
+			require.NoError(t, db.Create(&ProjectImage{ProjectId: project.Id, Url: "/project-images/matrix.webp"}).Error)
+			require.NoError(t, db.Create(&ProjectLike{ProjectId: project.Id, UserId: 7}).Error)
+			assert.Error(t, db.Create(&ProjectLike{ProjectId: project.Id, UserId: 7}).Error)
+
+			var loaded Project
+			require.NoError(t, db.
+				Preload("Category").
+				Preload("Members").
+				Preload("Images").
+				Preload("Likes").
+				First(&loaded, project.Id).Error)
+			assert.Equal(t, category.Id, loaded.CategoryId)
+			assert.Len(t, loaded.Members, 1)
+			assert.Len(t, loaded.Images, 1)
+			assert.Len(t, loaded.Likes, 1)
+			assert.Positive(t, loaded.CreatedAt)
+			assert.Positive(t, loaded.UpdatedAt)
+		})
+	}
+}
+
+func openProjectTestDB(t *testing.T, dialect string) *gorm.DB {
+	t.Helper()
+
+	var driver gorm.Dialector
+	switch dialect {
+	case "sqlite":
+		driver = sqlite.Open(fmt.Sprintf("file:project_models_%d?mode=memory&cache=shared", time.Now().UnixNano()))
+	case "mysql":
+		dsn := strings.TrimSpace(os.Getenv("TEST_MYSQL_DSN"))
+		if dsn == "" {
+			t.Skip("TEST_MYSQL_DSN is not configured")
+		}
+		driver = mysql.Open(dsn)
+	case "postgres":
+		dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+		if dsn == "" {
+			t.Skip("TEST_POSTGRES_DSN is not configured")
+		}
+		driver = postgres.Open(dsn)
+	default:
+		t.Fatalf("unsupported dialect %q", dialect)
+	}
+
+	prefix := fmt.Sprintf("project_test_%d_", time.Now().UnixNano())
+	db, err := gorm.Open(driver, &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{TablePrefix: prefix},
+		Logger:         logger.Default.LogMode(logger.Silent),
+	})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+
+	versionSQL := "SELECT version()"
+	if dialect == "sqlite" {
+		versionSQL = "SELECT sqlite_version()"
+	}
+	var version string
+	require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+	t.Logf("database version: %s", version)
+
+	t.Cleanup(func() {
+		require.NoError(t, db.Migrator().DropTable(
+			&ProjectLike{},
+			&ProjectImage{},
+			&ProjectMember{},
+			&Project{},
+			&ProjectCategory{},
+			&User{},
+		))
+		require.NoError(t, sqlDB.Close())
+	})
+	return db
+}
+
+func migrateProjectTestModels(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	for range 2 {
+		require.NoError(t, db.AutoMigrate(
+			&User{},
+			&ProjectCategory{},
+			&Project{},
+			&ProjectMember{},
+			&ProjectImage{},
+			&ProjectLike{},
+		))
+	}
+}
