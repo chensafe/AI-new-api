@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +41,8 @@ func useProjectMutationServiceTestDBDialect(t *testing.T, dialect, dsn string) *
 	var driver gorm.Dialector
 	switch dialect {
 	case "sqlite":
-		dsn = fmt.Sprintf("file:project_mutation_service_%d?mode=memory&cache=shared", time.Now().UnixNano())
+		dsn = filepath.Join(t.TempDir(), "project-mutation-service.db") +
+			"?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
 		driver = sqlite.Open(dsn)
 	case "mysql":
 		driver = gormmysql.Open(dsn)
@@ -57,7 +59,8 @@ func useProjectMutationServiceTestDBDialect(t *testing.T, dialect, dsn string) *
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(4)
+	sqlDB.SetMaxOpenConns(10)
+	sqlDB.SetMaxIdleConns(10)
 
 	previous := model.DB
 	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()

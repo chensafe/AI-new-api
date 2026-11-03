@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,14 +10,105 @@ import (
 	"github.com/QuantumNous/new-api/model"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
-const projectViewDedupWindow = 5 * time.Minute
+const (
+	projectViewDedupWindow        = 5 * time.Minute
+	projectViewDedupCleanupPeriod = time.Minute
+	projectViewDedupMaxEntries    = 10_000
+)
 
-var (
-	projectViewDedupMu sync.Mutex
-	projectViewDedup   = make(map[string]int64)
+type projectViewDedupeCache struct {
+	mu              sync.Mutex
+	entries         map[string]time.Time
+	ttl             time.Duration
+	cleanupInterval time.Duration
+	maxEntries      int
+	now             func() time.Time
+	lastCleanup     time.Time
+}
+
+func newProjectViewDeduper(ttl, cleanupInterval time.Duration, maxEntries int, now func() time.Time) *projectViewDedupeCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &projectViewDedupeCache{
+		entries:         make(map[string]time.Time),
+		ttl:             ttl,
+		cleanupInterval: cleanupInterval,
+		maxEntries:      maxEntries,
+		now:             now,
+		lastCleanup:     now(),
+	}
+}
+
+func (deduper *projectViewDedupeCache) claim(key string) bool {
+	now := deduper.now()
+	deduper.mu.Lock()
+	defer deduper.mu.Unlock()
+
+	if now.Sub(deduper.lastCleanup) >= deduper.cleanupInterval {
+		deduper.cleanupExpiredLocked(now)
+		deduper.lastCleanup = now
+	}
+	if expiresAt, exists := deduper.entries[key]; exists {
+		if now.Before(expiresAt) {
+			return false
+		}
+		delete(deduper.entries, key)
+	}
+	if len(deduper.entries) >= deduper.maxEntries {
+		deduper.evictOverflowLocked(now)
+	}
+	deduper.entries[key] = now.Add(deduper.ttl)
+	return true
+}
+
+func (deduper *projectViewDedupeCache) release(key string) {
+	deduper.mu.Lock()
+	delete(deduper.entries, key)
+	deduper.mu.Unlock()
+}
+
+func (deduper *projectViewDedupeCache) size() int {
+	deduper.mu.Lock()
+	defer deduper.mu.Unlock()
+	return len(deduper.entries)
+}
+
+func (deduper *projectViewDedupeCache) cleanupExpiredLocked(now time.Time) {
+	for key, expiresAt := range deduper.entries {
+		if !now.Before(expiresAt) {
+			delete(deduper.entries, key)
+		}
+	}
+}
+
+func (deduper *projectViewDedupeCache) evictOverflowLocked(now time.Time) {
+	for key, expiresAt := range deduper.entries {
+		if !now.Before(expiresAt) {
+			delete(deduper.entries, key)
+		}
+	}
+	if len(deduper.entries) < deduper.maxEntries {
+		return
+	}
+	var oldestKey string
+	var oldestExpiry time.Time
+	for key, expiresAt := range deduper.entries {
+		if oldestKey == "" || expiresAt.Before(oldestExpiry) {
+			oldestKey = key
+			oldestExpiry = expiresAt
+		}
+	}
+	delete(deduper.entries, oldestKey)
+}
+
+var projectViewDeduper = newProjectViewDeduper(
+	projectViewDedupWindow,
+	projectViewDedupCleanupPeriod,
+	projectViewDedupMaxEntries,
+	time.Now,
 )
 
 type ProjectLikeResult struct {
@@ -39,31 +131,32 @@ func LikeProject(projectID, userID int) (ProjectLikeResult, error) {
 			return err
 		}
 
-		like := model.ProjectLike{ProjectId: projectID, UserId: userID}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&like).Error; err != nil {
-			return err
-		}
-		inserted := like.Id > 0
-		if !inserted {
-			var existing model.ProjectLike
-			if err := tx.Unscoped().
-				Where("project_id = ? AND user_id = ?", projectID, userID).
-				First(&existing).Error; err != nil {
+		var existing model.ProjectLike
+		existingErr := tx.Unscoped().
+			Where("project_id = ? AND user_id = ?", projectID, userID).
+			First(&existing).Error
+		changed := false
+		switch {
+		case errors.Is(existingErr, gorm.ErrRecordNotFound):
+			like := model.ProjectLike{ProjectId: projectID, UserId: userID}
+			if err := tx.Create(&like).Error; err != nil {
 				return err
 			}
-			if existing.DeletedAt.Valid {
-				restored := tx.Unscoped().
-					Model(&model.ProjectLike{}).
-					Where("id = ? AND deleted_at IS NOT NULL", existing.Id).
-					UpdateColumn("deleted_at", nil)
-				if restored.Error != nil {
-					return restored.Error
-				}
-				inserted = restored.RowsAffected > 0
+			changed = true
+		case existingErr != nil:
+			return existingErr
+		case existing.DeletedAt.Valid:
+			restored := tx.Unscoped().
+				Model(&model.ProjectLike{}).
+				Where("id = ? AND deleted_at IS NOT NULL", existing.Id).
+				UpdateColumn("deleted_at", nil)
+			if restored.Error != nil {
+				return restored.Error
 			}
+			changed = restored.RowsAffected > 0
 		}
 
-		if inserted {
+		if changed {
 			if err := tx.Model(&model.Project{}).
 				Where("id = ?", projectID).
 				UpdateColumn("like_count", gorm.Expr("like_count + ?", 1)).Error; err != nil {
@@ -79,6 +172,19 @@ func LikeProject(projectID, userID int) (ProjectLikeResult, error) {
 		return nil
 	})
 	return result, err
+}
+
+func ProjectLikedByUser(projectID, userID int) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	var count int64
+	if err := model.DB.Model(&model.ProjectLike{}).
+		Where("project_id = ? AND user_id = ?", projectID, userID).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func UnlikeProject(projectID, userID int) (ProjectLikeResult, error) {
@@ -121,7 +227,7 @@ func RecordProjectView(projectID int, viewerKey string) (ProjectViewResult, erro
 		viewerKey = "anonymous"
 	}
 	dedupKey := fmt.Sprintf("%d:%s", projectID, viewerKey)
-	if !claimProjectView(dedupKey) {
+	if !projectViewDeduper.claim(dedupKey) {
 		viewCount, err := getPublishedProjectViewCount(projectID)
 		return ProjectViewResult{Counted: false, ViewCount: viewCount}, err
 	}
@@ -130,11 +236,11 @@ func RecordProjectView(projectID int, viewerKey string) (ProjectViewResult, erro
 		Where("id = ? AND publication_status = ?", projectID, model.ProjectPublicationStatusPublished).
 		UpdateColumn("view_count", gorm.Expr("view_count + ?", 1))
 	if updated.Error != nil {
-		releaseProjectViewClaim(dedupKey)
+		projectViewDeduper.release(dedupKey)
 		return ProjectViewResult{}, updated.Error
 	}
 	if updated.RowsAffected == 0 {
-		releaseProjectViewClaim(dedupKey)
+		projectViewDeduper.release(dedupKey)
 		return ProjectViewResult{}, gorm.ErrRecordNotFound
 	}
 
@@ -154,28 +260,4 @@ func getPublishedProjectViewCount(projectID int) (int64, error) {
 		return 0, err
 	}
 	return project.ViewCount, nil
-}
-
-func claimProjectView(key string) bool {
-	now := time.Now().Unix()
-	windowSeconds := int64(projectViewDedupWindow / time.Second)
-	projectViewDedupMu.Lock()
-	defer projectViewDedupMu.Unlock()
-
-	for existingKey, seenAt := range projectViewDedup {
-		if now-seenAt >= windowSeconds {
-			delete(projectViewDedup, existingKey)
-		}
-	}
-	if seenAt, exists := projectViewDedup[key]; exists && now-seenAt < windowSeconds {
-		return false
-	}
-	projectViewDedup[key] = now
-	return true
-}
-
-func releaseProjectViewClaim(key string) {
-	projectViewDedupMu.Lock()
-	delete(projectViewDedup, key)
-	projectViewDedupMu.Unlock()
 }

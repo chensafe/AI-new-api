@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -93,6 +95,35 @@ func TestProjectVisibilityContactRequiresAuthenticatedUser(t *testing.T) {
 	assertOwnerAndMemberFieldsAreSafe(t, authenticated)
 }
 
+func TestProjectInteractionControllerLikedByMe(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
+	owner := model.User{Username: "liked-by-me-owner", Password: "unused", AffCode: "liked-by-me-owner-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Liked By Me", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Liked By Me Project",
+		Summary:           "Liked summary",
+		Description:       "Liked description",
+		PublicationStatus: model.ProjectPublicationStatusPublished,
+		DevelopmentStatus: model.ProjectDevelopmentStatusMaintained,
+	}
+	require.NoError(t, db.Create(&project).Error)
+
+	anonymous := callPublicProjectHandler(t, GetPublishedProject, project.Id, 0)
+	assert.NotContains(t, anonymous, "liked_by_me")
+
+	notLiked := callPublicProjectHandler(t, GetPublishedProject, project.Id, owner.Id)
+	assert.Equal(t, false, notLiked["liked_by_me"])
+
+	require.NoError(t, db.Create(&model.ProjectLike{ProjectId: project.Id, UserId: owner.Id}).Error)
+	liked := callPublicProjectHandler(t, GetPublishedProject, project.Id, owner.Id)
+	assert.Equal(t, true, liked["liked_by_me"])
+}
+
 func TestProjectInteractionControllerLikeLifecycle(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := useProjectMutationTestDB(t)
@@ -161,6 +192,59 @@ func TestProjectInteractionControllerLikeLifecycle(t *testing.T) {
 	require.True(t, response.Success, unliked.Body.String())
 	assert.False(t, response.Data.Liked)
 	assert.Zero(t, response.Data.LikeCount)
+}
+
+func TestProjectInteractionControllerServesDetailWhenAnalyticsFail(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
+	owner := model.User{Username: "analytics-failure-owner", Password: "unused", AffCode: "analytics-failure-owner-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Analytics Failure", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Analytics Failure Project",
+		Summary:           "Analytics summary",
+		Description:       "Analytics description",
+		PublicationStatus: model.ProjectPublicationStatusPublished,
+		DevelopmentStatus: model.ProjectDevelopmentStatusMaintained,
+		ViewCount:         7,
+	}
+	require.NoError(t, db.Create(&project).Error)
+
+	previousRecorder := recordProjectView
+	recordProjectView = func(int, string) (service.ProjectViewResult, error) {
+		return service.ProjectViewResult{}, errors.New("forced analytics failure")
+	}
+	t.Cleanup(func() {
+		recordProjectView = previousRecorder
+	})
+	var logOutput bytes.Buffer
+	previousErrorWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &logOutput
+	t.Cleanup(func() {
+		gin.DefaultErrorWriter = previousErrorWriter
+	})
+
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Params = gin.Params{{Key: "id", Value: strconv.Itoa(project.Id)}}
+	context.Request = httptest.NewRequest(http.MethodGet, "/api/projects/"+strconv.Itoa(project.Id), nil)
+	context.Request.RemoteAddr = "198.51.100.44:1234"
+	GetPublishedProject(context)
+
+	var response struct {
+		Success bool           `json:"success"`
+		Data    map[string]any `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+	require.True(t, response.Success, recorder.Body.String())
+	assert.Equal(t, "Analytics Failure Project", response.Data["title"])
+	assert.Equal(t, float64(7), response.Data["view_count"])
+	assert.Contains(t, logOutput.String(), "failed to record project view")
+	assert.Contains(t, logOutput.String(), "project_id")
+	assert.NotContains(t, logOutput.String(), "198.51.100.44")
 }
 
 func TestProjectInteractionControllerCountsValidPublishedViews(t *testing.T) {

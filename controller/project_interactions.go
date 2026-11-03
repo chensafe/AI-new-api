@@ -14,6 +14,8 @@ type projectLikeResponse struct {
 	LikeCount int64 `json:"like_count"`
 }
 
+var recordProjectView = service.RecordProjectView
+
 func LikeProject(c *gin.Context) {
 	projectID, ok := parseProjectMutationID(c)
 	if !ok {

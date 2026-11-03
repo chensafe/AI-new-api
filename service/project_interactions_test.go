@@ -3,7 +3,9 @@ package service
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -68,11 +70,37 @@ func TestProjectLikeIsIdempotentAndUnlikeHardDeletes(t *testing.T) {
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
+func TestProjectLikeRestoresSoftDeletedRow(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	project := createProjectInteractionTestProject(t, fixture, model.ProjectPublicationStatusPublished)
+	like := model.ProjectLike{ProjectId: project.Id, UserId: fixture.other.Id}
+	require.NoError(t, db.Create(&like).Error)
+	require.NoError(t, db.Delete(&like).Error)
+
+	var deleted model.ProjectLike
+	require.NoError(t, db.Unscoped().First(&deleted, like.Id).Error)
+	require.True(t, deleted.DeletedAt.Valid)
+
+	restored, err := LikeProject(project.Id, fixture.other.Id)
+	require.NoError(t, err)
+	assert.True(t, restored.Liked)
+	assert.Equal(t, int64(1), restored.LikeCount)
+
+	var stored model.ProjectLike
+	require.NoError(t, db.Unscoped().
+		Where("project_id = ? AND user_id = ?", project.Id, fixture.other.Id).
+		First(&stored).Error)
+	assert.False(t, stored.DeletedAt.Valid)
+	assert.Equal(t, like.Id, stored.Id)
+
+	duplicate, err := LikeProject(project.Id, fixture.other.Id)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), duplicate.LikeCount)
+}
+
 func TestProjectLikeConcurrentRequestsRemainConsistent(t *testing.T) {
 	db := useProjectMutationServiceTestDB(t)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
 	fixture := seedProjectMutationServiceFixture(t, db)
 	project := createProjectInteractionTestProject(t, fixture, model.ProjectPublicationStatusPublished)
 
@@ -102,13 +130,49 @@ func TestProjectLikeConcurrentRequestsRemainConsistent(t *testing.T) {
 	assert.Equal(t, int64(1), likeCount)
 }
 
+func TestProjectLikeUnlikeConcurrencyKeepsCountConsistent(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	project := createProjectInteractionTestProject(t, fixture, model.ProjectPublicationStatusPublished)
+
+	const requestCount = 24
+	var waitGroup sync.WaitGroup
+	errorsByRequest := make(chan error, requestCount)
+	for i := range requestCount {
+		waitGroup.Go(func() {
+			var err error
+			if i%2 == 0 {
+				_, err = LikeProject(project.Id, fixture.other.Id)
+			} else {
+				_, err = UnlikeProject(project.Id, fixture.other.Id)
+			}
+			errorsByRequest <- err
+		})
+	}
+	waitGroup.Wait()
+	close(errorsByRequest)
+	for requestErr := range errorsByRequest {
+		require.NoError(t, requestErr)
+	}
+
+	var storedProject model.Project
+	require.NoError(t, db.First(&storedProject, project.Id).Error)
+	var activeLikes int64
+	require.NoError(t, db.Model(&model.ProjectLike{}).
+		Where("project_id = ? AND user_id = ?", project.Id, fixture.other.Id).
+		Count(&activeLikes).Error)
+	assert.Equal(t, activeLikes, storedProject.LikeCount)
+}
+
 func TestProjectViewCountDeduplicatesAndIgnoresUnpublished(t *testing.T) {
 	db := useProjectMutationServiceTestDB(t)
 	fixture := seedProjectMutationServiceFixture(t, db)
 	project := createProjectInteractionTestProject(t, fixture, model.ProjectPublicationStatusPublished)
-	projectViewDedupMu.Lock()
-	projectViewDedup = make(map[string]int64)
-	projectViewDedupMu.Unlock()
+	previousDeduper := projectViewDeduper
+	projectViewDeduper = newProjectViewDeduper(5*time.Minute, time.Minute, 1024, time.Now)
+	t.Cleanup(func() {
+		projectViewDeduper = previousDeduper
+	})
 
 	first, err := RecordProjectView(project.Id, "user:7")
 	require.NoError(t, err)
@@ -133,6 +197,84 @@ func TestProjectViewCountDeduplicatesAndIgnoresUnpublished(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, publishedAfterDraft.Counted, "a rejected unpublished request must release its deduplication claim")
 	assert.Equal(t, int64(3), publishedAfterDraft.ViewCount)
+}
+
+func TestProjectViewDeduperExpiresEntries(t *testing.T) {
+	now := time.Unix(1000, 0)
+	deduper := newProjectViewDeduper(5*time.Second, time.Second, 8, func() time.Time { return now })
+
+	assert.True(t, deduper.claim("project:user"))
+	assert.False(t, deduper.claim("project:user"))
+	now = now.Add(5 * time.Second)
+	assert.True(t, deduper.claim("project:user"))
+}
+
+func TestProjectViewDeduperCleansExpiredEntriesLazily(t *testing.T) {
+	now := time.Unix(2000, 0)
+	deduper := newProjectViewDeduper(10*time.Second, 30*time.Second, 8, func() time.Time { return now })
+
+	assert.True(t, deduper.claim("stale"))
+	now = now.Add(11 * time.Second)
+	assert.True(t, deduper.claim("active"))
+	assert.Equal(t, 2, deduper.size(), "cleanup must not scan the map before the cleanup interval")
+
+	now = now.Add(20 * time.Second)
+	assert.True(t, deduper.claim("trigger"))
+	assert.Equal(t, 1, deduper.size())
+}
+
+func TestProjectViewDeduperBoundsEntries(t *testing.T) {
+	now := time.Unix(3000, 0)
+	deduper := newProjectViewDeduper(time.Hour, time.Hour, 3, func() time.Time { return now })
+
+	assert.True(t, deduper.claim("a"))
+	assert.True(t, deduper.claim("b"))
+	assert.True(t, deduper.claim("c"))
+	assert.True(t, deduper.claim("d"))
+	assert.Equal(t, 3, deduper.size())
+	assert.False(t, deduper.claim("d"))
+}
+
+func TestProjectViewDeduperConcurrentAccessIsBounded(t *testing.T) {
+	deduper := newProjectViewDeduper(time.Hour, time.Hour, 64, time.Now)
+	var accepted atomic.Int64
+	var waitGroup sync.WaitGroup
+	for range 200 {
+		waitGroup.Go(func() {
+			if deduper.claim("same-key") {
+				accepted.Add(1)
+			}
+		})
+	}
+	waitGroup.Wait()
+
+	assert.Equal(t, int64(1), accepted.Load())
+	assert.LessOrEqual(t, deduper.size(), 64)
+}
+
+func TestProjectViewDedupWindowExpiresForRecordProjectView(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	project := createProjectInteractionTestProject(t, fixture, model.ProjectPublicationStatusPublished)
+	now := time.Unix(4000, 0)
+	previousDeduper := projectViewDeduper
+	projectViewDeduper = newProjectViewDeduper(5*time.Second, time.Second, 8, func() time.Time { return now })
+	t.Cleanup(func() {
+		projectViewDeduper = previousDeduper
+	})
+
+	first, err := RecordProjectView(project.Id, "user:expiry")
+	require.NoError(t, err)
+	assert.True(t, first.Counted)
+	duplicate, err := RecordProjectView(project.Id, "user:expiry")
+	require.NoError(t, err)
+	assert.False(t, duplicate.Counted)
+
+	now = now.Add(5 * time.Second)
+	afterExpiry, err := RecordProjectView(project.Id, "user:expiry")
+	require.NoError(t, err)
+	assert.True(t, afterExpiry.Counted)
+	assert.Equal(t, int64(2), afterExpiry.ViewCount)
 }
 
 func TestProjectInteractionDatabaseMatrix(t *testing.T) {
@@ -168,6 +310,16 @@ func TestProjectInteractionDatabaseMatrix(t *testing.T) {
 			assert.False(t, unliked.Liked)
 			assert.Zero(t, unliked.LikeCount)
 
+			legacyLike := model.ProjectLike{ProjectId: project.Id, UserId: fixture.admin.Id}
+			require.NoError(t, db.Create(&legacyLike).Error)
+			require.NoError(t, db.Delete(&legacyLike).Error)
+			restored, err := LikeProject(project.Id, fixture.admin.Id)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), restored.LikeCount)
+			unliked, err = UnlikeProject(project.Id, fixture.admin.Id)
+			require.NoError(t, err)
+			assert.Zero(t, unliked.LikeCount)
+
 			const concurrentRequests = 8
 			var waitGroup sync.WaitGroup
 			errorsByRequest := make(chan error, concurrentRequests)
@@ -185,6 +337,31 @@ func TestProjectInteractionDatabaseMatrix(t *testing.T) {
 			var storedProject model.Project
 			require.NoError(t, db.First(&storedProject, project.Id).Error)
 			assert.Equal(t, int64(1), storedProject.LikeCount)
+
+			const mixedRequests = 16
+			errorsByRequest = make(chan error, mixedRequests)
+			for i := range mixedRequests {
+				waitGroup.Go(func() {
+					var err error
+					if i%2 == 0 {
+						_, err = LikeProject(project.Id, fixture.other.Id)
+					} else {
+						_, err = UnlikeProject(project.Id, fixture.other.Id)
+					}
+					errorsByRequest <- err
+				})
+			}
+			waitGroup.Wait()
+			close(errorsByRequest)
+			for requestErr := range errorsByRequest {
+				require.NoError(t, requestErr)
+			}
+			require.NoError(t, db.First(&storedProject, project.Id).Error)
+			var activeLikes int64
+			require.NoError(t, db.Model(&model.ProjectLike{}).
+				Where("project_id = ? AND user_id = ?", project.Id, fixture.other.Id).
+				Count(&activeLikes).Error)
+			assert.Equal(t, activeLikes, storedProject.LikeCount)
 
 			viewed, err := RecordProjectView(project.Id, "database-matrix-viewer-"+testCase.name)
 			require.NoError(t, err)

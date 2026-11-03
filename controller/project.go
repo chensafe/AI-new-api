@@ -88,6 +88,7 @@ type publicProjectDetail struct {
 	DevelopmentStatus model.ProjectDevelopmentStatus `json:"development_status"`
 	LikeCount         int64                          `json:"like_count"`
 	ViewCount         int64                          `json:"view_count"`
+	LikedByMe         *bool                          `json:"liked_by_me,omitempty"`
 	CreatedAt         int64                          `json:"created_at"`
 	UpdatedAt         int64                          `json:"updated_at"`
 	Owner             *publicProjectOwner            `json:"owner,omitempty"`
@@ -146,15 +147,26 @@ func GetPublishedProject(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	view, err := service.RecordProjectView(project.Id, projectViewerKey(c))
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		common.ApiError(c, err)
-		return
-	}
-	if err == nil {
+	view, err := recordProjectView(project.Id, projectViewerKey(c))
+	if err != nil {
+		common.SysError(common.LogText(
+			"failed to record project view project_id=%d error=%q",
+			project.Id,
+			err.Error(),
+		))
+	} else {
 		project.ViewCount = view.ViewCount
 	}
-	common.ApiSuccess(c, toPublicProjectDetail(project, c.GetInt("id") > 0))
+	var likedByMe *bool
+	if userID := c.GetInt("id"); userID > 0 {
+		liked, err := service.ProjectLikedByUser(project.Id, userID)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		likedByMe = &liked
+	}
+	common.ApiSuccess(c, toPublicProjectDetail(project, c.GetInt("id") > 0, likedByMe))
 }
 
 func ListEnabledProjectCategories(c *gin.Context) {
@@ -203,7 +215,7 @@ func toPublicProjectList(project *model.Project) publicProjectList {
 	return result
 }
 
-func toPublicProjectDetail(project *model.Project, includeContact bool) publicProjectDetail {
+func toPublicProjectDetail(project *model.Project, includeContact bool, likedByMe *bool) publicProjectDetail {
 	result := publicProjectDetail{
 		Id:                project.Id,
 		Title:             project.Title,
@@ -220,6 +232,7 @@ func toPublicProjectDetail(project *model.Project, includeContact bool) publicPr
 		DevelopmentStatus: project.DevelopmentStatus,
 		LikeCount:         project.LikeCount,
 		ViewCount:         project.ViewCount,
+		LikedByMe:         likedByMe,
 		CreatedAt:         project.CreatedAt,
 		UpdatedAt:         project.UpdatedAt,
 	}
