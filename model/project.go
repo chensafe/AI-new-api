@@ -22,7 +22,7 @@ const (
 type ProjectCategory struct {
 	Id          int            `json:"id"`
 	Name        string         `json:"name" gorm:"size:80;not null"`
-	NameKey     string         `json:"-" gorm:"size:160;uniqueIndex:idx_project_categories_name_key"`
+	NameKey     string         `json:"-" gorm:"type:char(64);uniqueIndex:idx_project_categories_name_key"`
 	Description string         `json:"description,omitempty" gorm:"type:text"`
 	SortOrder   int            `json:"sort_order" gorm:"not null;default:0;index"`
 	Enabled     bool           `json:"enabled" gorm:"not null"`

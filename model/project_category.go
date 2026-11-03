@@ -1,6 +1,8 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"unicode/utf8"
@@ -27,11 +29,13 @@ func NormalizeProjectCategoryName(name string) string {
 	return strings.Join(strings.Fields(name), " ")
 }
 
-// ProjectCategoryNameKey is the cross-database uniqueness key. NFKC handles
-// compatibility forms, whitespace is collapsed, and case folding makes
-// "Tools", "tools", and full-width variants collide consistently.
+// ProjectCategoryNameKey is a fixed-width SHA-256 key over the NFKC-normalized,
+// whitespace-collapsed, case-folded name. Accent folding is intentionally not
+// applied, so "Cafe" and "Café" remain distinct.
 func ProjectCategoryNameKey(name string) string {
-	return projectCategoryNameFolder.String(norm.NFKC.String(NormalizeProjectCategoryName(name)))
+	canonical := projectCategoryNameFolder.String(norm.NFKC.String(NormalizeProjectCategoryName(name)))
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
 }
 
 func migrateProjectCategoryNameKey(db *gorm.DB) error {
@@ -43,23 +47,64 @@ func migrateProjectCategoryNameKey(db *gorm.DB) error {
 			return err
 		}
 	}
-	var categories []ProjectCategory
-	if err := db.Unscoped().
-		Select("id", "name").
-		Where("name_key IS NULL OR name_key = ''").
-		Find(&categories).Error; err != nil {
-		return err
-	}
-	for _, category := range categories {
-		if err := db.Unscoped().
-			Model(&ProjectCategory{}).
-			Where("id = ?", category.Id).
-			UpdateColumn("name_key", ProjectCategoryNameKey(category.Name)).Error; err != nil {
+	if db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name_key") {
+		if err := db.Migrator().DropIndex(&ProjectCategory{}, "idx_project_categories_name_key"); err != nil {
 			return err
 		}
 	}
-	if db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name") {
-		if err := db.Migrator().DropIndex(&ProjectCategory{}, "idx_project_categories_name"); err != nil {
+	var categories []ProjectCategory
+	if err := db.Unscoped().
+		Select("id", "name").
+		Order("id ASC").
+		Find(&categories).Error; err != nil {
+		return err
+	}
+	groups := make(map[string][]int, len(categories))
+	for _, category := range categories {
+		nameKey := ProjectCategoryNameKey(category.Name)
+		groups[nameKey] = append(groups[nameKey], category.Id)
+		if err := db.Unscoped().
+			Model(&ProjectCategory{}).
+			Where("id = ?", category.Id).
+			UpdateColumn("name_key", nameKey).Error; err != nil {
+			return err
+		}
+	}
+	if db.Migrator().HasTable(&Project{}) {
+		for _, categoryIDs := range groups {
+			if len(categoryIDs) < 2 {
+				continue
+			}
+			canonicalID := categoryIDs[0]
+			duplicateIDs := categoryIDs[1:]
+			if err := db.Unscoped().
+				Model(&Project{}).
+				Where("category_id IN ?", duplicateIDs).
+				UpdateColumn("category_id", canonicalID).Error; err != nil {
+				return err
+			}
+		}
+	}
+	var duplicateCategoryIDs []int
+	for _, categoryIDs := range groups {
+		duplicateCategoryIDs = append(duplicateCategoryIDs, categoryIDs[1:]...)
+	}
+	if len(duplicateCategoryIDs) > 0 {
+		if err := db.Unscoped().
+			Where("id IN ?", duplicateCategoryIDs).
+			Delete(&ProjectCategory{}).Error; err != nil {
+			return err
+		}
+	}
+	legacyNameIndexes := map[string]struct{}{
+		"idx_project_categories_name":                                     {},
+		"idx_" + db.NamingStrategy.TableName("ProjectCategory") + "_name": {},
+	}
+	for indexName := range legacyNameIndexes {
+		if !db.Migrator().HasIndex(&ProjectCategory{}, indexName) {
+			continue
+		}
+		if err := db.Migrator().DropIndex(&ProjectCategory{}, indexName); err != nil {
 			return err
 		}
 	}

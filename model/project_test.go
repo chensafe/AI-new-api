@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	gomysql "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -29,8 +31,23 @@ func TestProjectModelConstants(t *testing.T) {
 
 func TestProjectCategoryNameKeyCanonicalization(t *testing.T) {
 	assert.Equal(t, "ＡＩ Tools", NormalizeProjectCategoryName("  ＡＩ   Tools  "))
-	assert.Equal(t, "ai tools", ProjectCategoryNameKey("  ＡＩ   Tools  "))
+	assert.Len(t, ProjectCategoryNameKey("  ＡＩ   Tools  "), 64)
 	assert.Equal(t, ProjectCategoryNameKey("Tools"), ProjectCategoryNameKey("ＴＯＯＬＳ"))
+	assert.Equal(t, ProjectCategoryNameKey("Tools"), ProjectCategoryNameKey("  tOoLS  "))
+	assert.NotEqual(t, ProjectCategoryNameKey("Cafe"), ProjectCategoryNameKey("Café"), "accent folding is intentionally not applied")
+}
+
+func TestProjectCategoryNameKeyMaxLengthUnicode(t *testing.T) {
+	db := openProjectTestDB(t, "sqlite")
+	migrateProjectTestModels(t, db)
+	name := strings.Repeat("\u0390", projectCategoryNameMaxLength)
+	category := ProjectCategory{Name: name, Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+
+	var stored ProjectCategory
+	require.NoError(t, db.First(&stored, category.Id).Error)
+	assert.Equal(t, name, stored.Name)
+	assert.Len(t, stored.NameKey, 64)
 }
 
 type legacyProjectCategory struct {
@@ -56,6 +73,8 @@ func TestProjectCategoryNameKeyMigration(t *testing.T) {
 			db := openProjectTestDB(t, dialect)
 			legacyProjectCategoryTableName = db.NamingStrategy.TableName("ProjectCategory")
 			require.NoError(t, db.AutoMigrate(&legacyProjectCategory{}))
+			legacyNameIndex := "idx_" + legacyProjectCategoryTableName + "_name"
+			require.True(t, db.Migrator().HasIndex(&legacyProjectCategory{}, legacyNameIndex))
 			require.NoError(t, db.Create(&legacyProjectCategory{Name: "Tools", Enabled: true}).Error)
 
 			require.NoError(t, migrateProjectCategoryNameKey(db))
@@ -65,9 +84,11 @@ func TestProjectCategoryNameKeyMigration(t *testing.T) {
 
 			var category ProjectCategory
 			require.NoError(t, db.Unscoped().First(&category).Error)
-			assert.Equal(t, "tools", category.NameKey)
+			assert.Equal(t, ProjectCategoryNameKey("Tools"), category.NameKey)
+			assert.Len(t, category.NameKey, 64)
 			assert.True(t, db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name_key"))
 			assert.False(t, db.Migrator().HasIndex(&ProjectCategory{}, "idx_project_categories_name"))
+			assert.False(t, db.Migrator().HasIndex(&ProjectCategory{}, legacyNameIndex))
 
 			previousDB := DB
 			DB = db
@@ -76,6 +97,110 @@ func TestProjectCategoryNameKeyMigration(t *testing.T) {
 			assert.ErrorIs(t, CreateProjectCategory(&duplicate), ErrProjectCategoryNameExists)
 		})
 	}
+}
+
+type legacyProject struct {
+	Id         int `gorm:"primaryKey"`
+	CategoryId int `gorm:"not null;index"`
+}
+
+type legacyUnindexedProjectCategory struct {
+	Id          int            `gorm:"primaryKey"`
+	Name        string         `gorm:"size:80;not null"`
+	Description string         `gorm:"type:text"`
+	SortOrder   int            `gorm:"not null;default:0;index"`
+	Enabled     bool           `gorm:"not null"`
+	CreatedAt   int64          `gorm:"autoCreateTime"`
+	UpdatedAt   int64          `gorm:"autoUpdateTime"`
+	DeletedAt   gorm.DeletedAt `gorm:"index"`
+}
+
+var legacyUnindexedProjectCategoryTableName string
+
+func (legacyUnindexedProjectCategory) TableName() string {
+	return legacyUnindexedProjectCategoryTableName
+}
+
+var legacyProjectTableName string
+
+func (legacyProject) TableName() string {
+	return legacyProjectTableName
+}
+
+func TestProjectCategoryNameKeyMigrationDeduplicates(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openProjectTestDB(t, dialect)
+			legacyProjectCategoryTableName = db.NamingStrategy.TableName("ProjectCategory")
+			legacyUnindexedProjectCategoryTableName = db.NamingStrategy.TableName("ProjectCategory")
+			legacyProjectTableName = db.NamingStrategy.TableName("Project")
+			require.NoError(t, db.AutoMigrate(&legacyUnindexedProjectCategory{}, &legacyProject{}))
+
+			categories := []legacyUnindexedProjectCategory{
+				{Name: "Tools", Enabled: true},
+				{Name: "tools", Enabled: true},
+				{Name: "Cafe", Enabled: true},
+				{Name: "Café", Enabled: true},
+			}
+			require.NoError(t, db.Create(&categories).Error)
+			projects := []legacyProject{
+				{CategoryId: categories[0].Id},
+				{CategoryId: categories[1].Id},
+				{CategoryId: categories[2].Id},
+				{CategoryId: categories[3].Id},
+			}
+			require.NoError(t, db.Create(&projects).Error)
+
+			require.NoError(t, migrateProjectCategoryNameKey(db))
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&ProjectCategory{}))
+			}
+			require.NoError(t, migrateProjectCategoryNameKey(db))
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&ProjectCategory{}))
+			}
+
+			var storedCategories []ProjectCategory
+			require.NoError(t, db.Unscoped().Order("id ASC").Find(&storedCategories).Error)
+			require.Len(t, storedCategories, 3)
+			assert.Equal(t, categories[0].Id, storedCategories[0].Id)
+			assert.Equal(t, "Tools", storedCategories[0].Name)
+			assert.Equal(t, ProjectCategoryNameKey("Tools"), storedCategories[0].NameKey)
+			assert.Equal(t, ProjectCategoryNameKey("Cafe"), storedCategories[1].NameKey)
+			assert.Equal(t, ProjectCategoryNameKey("Café"), storedCategories[2].NameKey)
+
+			var storedProjects []legacyProject
+			require.NoError(t, db.Unscoped().Order("id ASC").Find(&storedProjects).Error)
+			require.Len(t, storedProjects, 4)
+			assert.Equal(t, categories[0].Id, storedProjects[0].CategoryId)
+			assert.Equal(t, categories[0].Id, storedProjects[1].CategoryId)
+			assert.Equal(t, categories[2].Id, storedProjects[2].CategoryId)
+			assert.Equal(t, categories[3].Id, storedProjects[3].CategoryId)
+		})
+	}
+}
+
+func TestProjectCategoryNameKeyConflictMapping(t *testing.T) {
+	assert.True(t, isProjectCategoryNameKeyConflict(gorm.ErrDuplicatedKey))
+	assert.True(t, isProjectCategoryNameKeyConflict(&gomysql.MySQLError{Number: 1062}))
+	assert.True(t, isProjectCategoryNameKeyConflict(&pgconn.PgError{Code: "23505"}))
+	assert.False(t, isProjectCategoryNameKeyConflict(&gomysql.MySQLError{Number: 1064}))
+	assert.False(t, isProjectCategoryNameKeyConflict(&pgconn.PgError{Code: "23503"}))
+	assert.False(t, isProjectCategoryNameKeyConflict(assert.AnError))
+
+	db, err := gorm.Open(sqlite.Open("file:sqlite_conflict_mapping?mode=memory&cache=shared"), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.Exec("CREATE TABLE conflict_mapping (name TEXT UNIQUE)").Error)
+	require.NoError(t, db.Exec("INSERT INTO conflict_mapping (name) VALUES ('Tools')").Error)
+	sqliteConflict := db.Exec("INSERT INTO conflict_mapping (name) VALUES ('Tools')").Error
+	require.Error(t, sqliteConflict)
+	assert.True(t, isProjectCategoryNameKeyConflict(sqliteConflict))
 }
 
 func TestProjectModelRelationsAndTimestamps(t *testing.T) {
@@ -201,7 +326,7 @@ func TestProjectDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&owner).Error)
 			category := ProjectCategory{Name: "Database Matrix", Enabled: true}
 			require.NoError(t, CreateProjectCategory(&category))
-			assert.Equal(t, "database matrix", category.NameKey)
+			assert.Equal(t, ProjectCategoryNameKey("Database Matrix"), category.NameKey)
 			duplicate := ProjectCategory{Name: " database   MATRIX ", Enabled: true}
 			assert.ErrorIs(t, CreateProjectCategory(&duplicate), ErrProjectCategoryNameExists)
 			project := Project{

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -319,6 +320,27 @@ func TestProjectCategoryDatabaseMatrix(t *testing.T) {
 			}, 0)
 			require.NoError(t, common.Unmarshal(duplicate.Body.Bytes(), &response), duplicate.Body.String())
 			assert.Equal(t, ProjectCategoryNameExistsMessage, response.MessageKey)
+
+			fullWidthDuplicate := callProjectCategoryHandler(t, CreateProjectCategory, http.MethodPost, "/api/project/admin/categories", map[string]any{
+				"name": "ＭＡＴＲＩＸ CATEGORY",
+			}, 0)
+			require.NoError(t, common.Unmarshal(fullWidthDuplicate.Body.Bytes(), &response), fullWidthDuplicate.Body.String())
+			assert.Equal(t, ProjectCategoryNameExistsMessage, response.MessageKey)
+
+			for _, name := range []string{"Cafe", "Café"} {
+				accented := callProjectCategoryHandler(t, CreateProjectCategory, http.MethodPost, "/api/project/admin/categories", map[string]any{"name": name}, 0)
+				require.NoError(t, common.Unmarshal(accented.Body.Bytes(), &response), accented.Body.String())
+				require.True(t, response.Success, accented.Body.String())
+			}
+
+			unicodeName := strings.Repeat("\u0390", 80)
+			unicodeCategory := callProjectCategoryHandler(t, CreateProjectCategory, http.MethodPost, "/api/project/admin/categories", map[string]any{"name": unicodeName}, 0)
+			require.NoError(t, common.Unmarshal(unicodeCategory.Body.Bytes(), &response), unicodeCategory.Body.String())
+			require.True(t, response.Success, unicodeCategory.Body.String())
+			var storedUnicodeCategory model.ProjectCategory
+			require.NoError(t, db.First(&storedUnicodeCategory, response.Data.Id).Error)
+			assert.Equal(t, unicodeName, storedUnicodeCategory.Name)
+			assert.Len(t, storedUnicodeCategory.NameKey, 64)
 
 			other := model.ProjectCategory{Name: "Matrix Libraries", Enabled: true}
 			require.NoError(t, db.Create(&other).Error)
