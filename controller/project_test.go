@@ -93,6 +93,153 @@ func TestProjectVisibilityContactRequiresAuthenticatedUser(t *testing.T) {
 	assertOwnerAndMemberFieldsAreSafe(t, authenticated)
 }
 
+func TestProjectInteractionControllerLikeLifecycle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
+	owner := model.User{Username: "interaction-owner", Password: "unused", AffCode: "interaction-owner-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Interaction", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Interaction Project",
+		Summary:           "Interaction summary",
+		Description:       "Interaction description",
+		PublicationStatus: model.ProjectPublicationStatusPublished,
+		DevelopmentStatus: model.ProjectDevelopmentStatusMaintained,
+	}
+	require.NoError(t, db.Create(&project).Error)
+
+	decodeLike := func(recorder *httptest.ResponseRecorder) struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Liked     bool  `json:"liked"`
+			LikeCount int64 `json:"like_count"`
+		} `json:"data"`
+	} {
+		t.Helper()
+		var response struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Liked     bool  `json:"liked"`
+				LikeCount int64 `json:"like_count"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+		return response
+	}
+
+	for i := range 2 {
+		recorder := callProjectMutationHandler(
+			t,
+			LikeProject,
+			http.MethodPost,
+			"/api/projects/"+strconv.Itoa(project.Id)+"/like",
+			nil,
+			project.Id,
+			owner.Id,
+			common.RoleCommonUser,
+		)
+		response := decodeLike(recorder)
+		require.True(t, response.Success, recorder.Body.String())
+		assert.True(t, response.Data.Liked)
+		assert.Equal(t, int64(1), response.Data.LikeCount, "request %d", i+1)
+	}
+
+	unliked := callProjectMutationHandler(
+		t,
+		UnlikeProject,
+		http.MethodDelete,
+		"/api/projects/"+strconv.Itoa(project.Id)+"/like",
+		nil,
+		project.Id,
+		owner.Id,
+		common.RoleCommonUser,
+	)
+	response := decodeLike(unliked)
+	require.True(t, response.Success, unliked.Body.String())
+	assert.False(t, response.Data.Liked)
+	assert.Zero(t, response.Data.LikeCount)
+}
+
+func TestProjectInteractionControllerCountsValidPublishedViews(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
+	owner := model.User{Username: "view-owner", Password: "unused", AffCode: "view-owner-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Views", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	published := model.Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Viewed Project",
+		Summary:           "Viewed summary",
+		Description:       "Viewed description",
+		PublicationStatus: model.ProjectPublicationStatusPublished,
+		DevelopmentStatus: model.ProjectDevelopmentStatusMaintained,
+	}
+	require.NoError(t, db.Create(&published).Error)
+	draft := model.Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Draft Project",
+		Summary:           "Draft summary",
+		Description:       "Draft description",
+		PublicationStatus: model.ProjectPublicationStatusDraft,
+		DevelopmentStatus: model.ProjectDevelopmentStatusDeveloping,
+	}
+	require.NoError(t, db.Create(&draft).Error)
+
+	requestView := func(projectID, userID int, remoteAddr string) map[string]any {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(recorder)
+		context.Params = gin.Params{{Key: "id", Value: strconv.Itoa(projectID)}}
+		context.Request = httptest.NewRequest(http.MethodGet, "/api/projects/"+strconv.Itoa(projectID), nil)
+		context.Request.RemoteAddr = remoteAddr
+		if userID > 0 {
+			context.Set("id", userID)
+		}
+		GetPublishedProject(context)
+
+		var response struct {
+			Success bool           `json:"success"`
+			Data    map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+		require.True(t, response.Success, recorder.Body.String())
+		return response.Data
+	}
+
+	first := requestView(published.Id, 0, "198.51.100.31:1234")
+	assert.Equal(t, float64(1), first["view_count"])
+	duplicate := requestView(published.Id, 0, "198.51.100.31:4321")
+	assert.Equal(t, float64(1), duplicate["view_count"])
+	otherIP := requestView(published.Id, 0, "198.51.100.32:1234")
+	assert.Equal(t, float64(2), otherIP["view_count"])
+	authenticated := requestView(published.Id, 900001, "198.51.100.33:1234")
+	assert.Equal(t, float64(3), authenticated["view_count"])
+	authenticatedAgain := requestView(published.Id, 900001, "198.51.100.34:1234")
+	assert.Equal(t, float64(3), authenticatedAgain["view_count"])
+
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Params = gin.Params{{Key: "id", Value: strconv.Itoa(draft.Id)}}
+	context.Request = httptest.NewRequest(http.MethodGet, "/api/projects/"+strconv.Itoa(draft.Id), nil)
+	context.Request.RemoteAddr = "198.51.100.35:1234"
+	GetPublishedProject(context)
+	var response struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+	assert.False(t, response.Success)
+
+	var stored model.Project
+	require.NoError(t, db.First(&stored, draft.Id).Error)
+	assert.Zero(t, stored.ViewCount)
+}
+
 func TestProjectPublicListUsesCardDTO(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := useProjectCategoryTestDB(t, "sqlite", "")

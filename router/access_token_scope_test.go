@@ -372,6 +372,60 @@ func TestProjectMutationRoutesAuthorization(t *testing.T) {
 	})
 }
 
+func TestProjectInteractionRoutesAuthorizationAndModuleGate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupProjectRouteTestDB(t)
+	user := model.User{
+		Username: "project-interaction-user", Password: "unused", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "project-interaction-user-aff",
+	}
+	require.NoError(t, db.Create(&user).Error)
+	category := model.ProjectCategory{Name: "Interaction Routes", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId: user.Id, CategoryId: category.Id, Title: "Interaction Route Project",
+		Summary: "Interaction route summary", Description: "Interaction route description",
+		PublicationStatus: model.ProjectPublicationStatusPublished,
+		DevelopmentStatus: model.ProjectDevelopmentStatusMaintained,
+	}
+	require.NoError(t, db.Create(&project).Error)
+	session, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "project-interaction-route")
+	require.NoError(t, err)
+	engine := newAccessTokenScopeTestEngine(t)
+
+	perform := func(method, path, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, path, nil)
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	path := "/api/projects/" + strconv.Itoa(project.Id) + "/like"
+	withProjectRouterHeaderNav(t, "")
+	assert.Equal(t, http.StatusUnauthorized, perform(http.MethodPost, path, "").Code)
+	liked := perform(http.MethodPost, path, session.AccessToken)
+	require.Equal(t, http.StatusOK, liked.Code, liked.Body.String())
+	var response struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Liked     bool  `json:"liked"`
+			LikeCount int64 `json:"like_count"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(liked.Body.Bytes(), &response), liked.Body.String())
+	assert.True(t, response.Success)
+	assert.True(t, response.Data.Liked)
+	assert.Equal(t, int64(1), response.Data.LikeCount)
+
+	withProjectRouterHeaderNav(t, `{"projects":{"enabled":false}}`)
+	assert.Equal(t, http.StatusForbidden, perform(http.MethodPost, path, session.AccessToken).Code)
+	assert.Equal(t, http.StatusForbidden, perform(http.MethodDelete, path, session.AccessToken).Code)
+}
+
 func TestProjectCategoryAdminRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "project-admin-router.db")), &gorm.Config{

@@ -40,6 +40,8 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/projects", middleware.HeaderNavModuleAuth("projects"), controller.ListPublishedProjects)
 		apiRouter.GET("/projects/mine", middleware.UserAuth(), controller.ListMyProjects)
 		apiRouter.POST("/projects", middleware.UserAuth(), controller.CreateProject)
+		apiRouter.POST("/projects/:id/like", middleware.UserAuth(), middleware.HeaderNavModuleAuth("projects"), controller.LikeProject)
+		apiRouter.DELETE("/projects/:id/like", middleware.UserAuth(), middleware.HeaderNavModuleAuth("projects"), controller.UnlikeProject)
 		apiRouter.PATCH("/projects/:id", middleware.UserAuth(), controller.UpdateProject)
 		apiRouter.DELETE("/projects/:id", middleware.UserAuth(), controller.DeleteProject)
 		apiRouter.GET("/projects/:id", middleware.HeaderNavModuleAuth("projects"), controller.GetPublishedProject)

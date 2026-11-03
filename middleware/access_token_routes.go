@@ -49,6 +49,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/projects":                   accessTokenAnyRule,
 	"GET /api/projects/mine":              accessTokenSessionRule,
 	"POST /api/projects":                  accessTokenSessionRule,
+	"POST /api/projects/:id/like":         accessTokenSessionRule,
+	"DELETE /api/projects/:id/like":       accessTokenSessionRule,
 	"PATCH /api/projects/:id":             accessTokenSessionRule,
 	"DELETE /api/projects/:id":            accessTokenSessionRule,
 	"GET /api/projects/:id":               accessTokenAnyRule,

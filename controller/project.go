@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -144,6 +145,14 @@ func GetPublishedProject(c *gin.Context) {
 		}
 		common.ApiError(c, err)
 		return
+	}
+	view, err := service.RecordProjectView(project.Id, projectViewerKey(c))
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiError(c, err)
+		return
+	}
+	if err == nil {
+		project.ViewCount = view.ViewCount
 	}
 	common.ApiSuccess(c, toPublicProjectDetail(project, c.GetInt("id") > 0))
 }
