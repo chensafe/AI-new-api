@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +22,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+var projectInteractionViewerSequence atomic.Uint64
+
+func uniqueProjectInteractionViewer(t *testing.T) (int, string) {
+	t.Helper()
+	sequence := projectInteractionViewerSequence.Add(1)
+	return 900000000 + int(sequence), fmt.Sprintf("[2001:db8::%x]:1234", sequence)
+}
 
 func callPublicProjectHandler(t *testing.T, handler gin.HandlerFunc, projectID, userID int) map[string]any {
 	t.Helper()
@@ -142,8 +152,9 @@ func TestProjectInteractionControllerLikeStateFailureIsNonFatal(t *testing.T) {
 	context, _ := gin.CreateTestContext(recorder)
 	context.Params = gin.Params{{Key: "id", Value: strconv.Itoa(project.Id)}}
 	context.Request = httptest.NewRequest(http.MethodGet, "/api/projects/"+strconv.Itoa(project.Id), nil)
-	context.Request.RemoteAddr = "198.51.100.55:1234"
-	context.Set("id", 900055)
+	viewerID, remoteAddr := uniqueProjectInteractionViewer(t)
+	context.Request.RemoteAddr = remoteAddr
+	context.Set("id", viewerID)
 	GetPublishedProject(context)
 
 	var response struct {
@@ -158,8 +169,8 @@ func TestProjectInteractionControllerLikeStateFailureIsNonFatal(t *testing.T) {
 	assert.Equal(t, []string{"like", "view"}, calls)
 	assert.Contains(t, logOutput.String(), "failed to read project like state")
 	assert.Contains(t, logOutput.String(), "project_id")
-	assert.NotContains(t, logOutput.String(), "900055")
-	assert.NotContains(t, logOutput.String(), "198.51.100.55")
+	assert.NotContains(t, logOutput.String(), strconv.Itoa(viewerID))
+	assert.NotContains(t, logOutput.String(), remoteAddr)
 
 	var stored model.Project
 	require.NoError(t, db.First(&stored, project.Id).Error)
@@ -367,15 +378,20 @@ func TestProjectInteractionControllerCountsValidPublishedViews(t *testing.T) {
 		return response.Data
 	}
 
-	first := requestView(published.Id, 0, "198.51.100.31:1234")
+	_, firstIP := uniqueProjectInteractionViewer(t)
+	_, secondIP := uniqueProjectInteractionViewer(t)
+	authenticatedID, authenticatedIP := uniqueProjectInteractionViewer(t)
+	_, authenticatedSecondIP := uniqueProjectInteractionViewer(t)
+
+	first := requestView(published.Id, 0, firstIP)
 	assert.Equal(t, float64(1), first["view_count"])
-	duplicate := requestView(published.Id, 0, "198.51.100.31:4321")
+	duplicate := requestView(published.Id, 0, firstIP)
 	assert.Equal(t, float64(1), duplicate["view_count"])
-	otherIP := requestView(published.Id, 0, "198.51.100.32:1234")
+	otherIP := requestView(published.Id, 0, secondIP)
 	assert.Equal(t, float64(2), otherIP["view_count"])
-	authenticated := requestView(published.Id, 900001, "198.51.100.33:1234")
+	authenticated := requestView(published.Id, authenticatedID, authenticatedIP)
 	assert.Equal(t, float64(3), authenticated["view_count"])
-	authenticatedAgain := requestView(published.Id, 900001, "198.51.100.34:1234")
+	authenticatedAgain := requestView(published.Id, authenticatedID, authenticatedSecondIP)
 	assert.Equal(t, float64(3), authenticatedAgain["view_count"])
 
 	recorder := httptest.NewRecorder()
