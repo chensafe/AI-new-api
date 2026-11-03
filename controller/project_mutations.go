@@ -374,6 +374,8 @@ func writeProjectMutationError(c *gin.Context, err error) {
 		common.ApiErrorT(c, ProjectInvalidPublicationStatusMessage)
 	case errors.Is(err, service.ErrProjectInvalidDevelopmentStatus):
 		common.ApiErrorT(c, ProjectInvalidDevelopmentStatusMessage)
+	case errors.Is(err, service.ErrProjectCategoryInvalidID):
+		common.ApiErrorT(c, ProjectInvalidCategoryIDMessage)
 	case errors.Is(err, service.ErrProjectCategoryNotFound):
 		common.ApiErrorT(c, ProjectCategoryNotFoundMessage)
 	case errors.Is(err, service.ErrProjectCategoryUnavailable):

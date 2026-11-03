@@ -29,6 +29,7 @@ var (
 	ErrProjectInvalidURL               = errors.New("project url must use http or https")
 	ErrProjectInvalidPublicationStatus = errors.New("invalid project publication status")
 	ErrProjectInvalidDevelopmentStatus = errors.New("invalid project development status")
+	ErrProjectCategoryInvalidID        = errors.New("invalid project category id")
 	ErrProjectCategoryNotFound         = errors.New("project category not found")
 	ErrProjectCategoryUnavailable      = errors.New("project category is unavailable")
 	ErrProjectMemberNameRequired       = errors.New("project member name is required")
@@ -132,6 +133,9 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 		}
 		if !canManageProject(actorID, actorRole, project.OwnerId) {
 			return ErrProjectForbidden
+		}
+		if patch.CategoryId != nil && *patch.CategoryId <= 0 {
+			return ErrProjectCategoryInvalidID
 		}
 		input := projectMutationInputFromModel(&project)
 		applyProjectUpdateInput(&input, patch)

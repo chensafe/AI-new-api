@@ -194,6 +194,47 @@ func TestProjectMutationControllerCategoryUnavailable(t *testing.T) {
 	assert.Equal(t, ProjectCategoryUnavailableMessage, response.MessageKey)
 }
 
+func TestProjectMutationControllerRejectsNonPositiveCategoryID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
+	owner := model.User{Username: "invalid-category-id-owner", Password: "unused", AffCode: "invalid-category-id-owner-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Original Category", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId:           owner.Id,
+		CategoryId:        category.Id,
+		Title:             "Original Project",
+		Summary:           "Original summary",
+		Description:       "Original description",
+		PublicationStatus: model.ProjectPublicationStatusDraft,
+		DevelopmentStatus: model.ProjectDevelopmentStatusDeveloping,
+	}
+	require.NoError(t, db.Create(&project).Error)
+
+	for _, categoryID := range []int{0, -1} {
+		t.Run(strconv.Itoa(categoryID), func(t *testing.T) {
+			recorder := callProjectMutationHandler(
+				t,
+				UpdateProject,
+				http.MethodPatch,
+				"/api/projects/"+strconv.Itoa(project.Id),
+				map[string]any{"category_id": categoryID},
+				project.Id,
+				owner.Id,
+				common.RoleCommonUser,
+			)
+			response := decodeProjectMutationTestResponse(t, recorder)
+			assert.False(t, response.Success)
+			assert.Equal(t, ProjectInvalidCategoryIDMessage, response.MessageKey)
+
+			var stored model.Project
+			require.NoError(t, db.First(&stored, project.Id).Error)
+			assert.Equal(t, category.Id, stored.CategoryId)
+		})
+	}
+}
+
 func TestProjectMutationControllerOwnershipAndAdminOverride(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := useProjectMutationTestDB(t)

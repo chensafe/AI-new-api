@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -367,6 +368,22 @@ func TestProjectCRUDCategoryAvailability(t *testing.T) {
 
 	_, err = UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, fullProjectUpdateInput(validProjectMutationInput(disabled.Id)))
 	assert.ErrorIs(t, err, ErrProjectCategoryUnavailable)
+}
+
+func TestProjectMutationUpdateRejectsNonPositiveCategoryID(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	project, err := CreateProject(fixture.owner.Id, validProjectMutationInput(fixture.category.Id))
+	require.NoError(t, err)
+
+	for _, categoryID := range []int{0, -1} {
+		t.Run(strconv.Itoa(categoryID), func(t *testing.T) {
+			_, err := UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, ProjectUpdateInput{
+				CategoryId: &categoryID,
+			})
+			assert.ErrorIs(t, err, ErrProjectCategoryInvalidID)
+		})
+	}
 }
 
 func TestProjectMutationOwnershipAndAdminOverride(t *testing.T) {
