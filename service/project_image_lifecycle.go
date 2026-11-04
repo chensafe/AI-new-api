@@ -283,15 +283,3 @@ func projectImageReferencesFromProject(project *model.Project, members []model.P
 	}
 	return urls
 }
-
-func projectImageReferencesFromInput(coverImageURL string, members []ProjectMemberInput, images []ProjectImageInput) []string {
-	urls := make([]string, 0, 1+len(members)+len(images))
-	urls = append(urls, coverImageURL)
-	for _, member := range members {
-		urls = append(urls, member.AvatarUrl)
-	}
-	for _, image := range images {
-		urls = append(urls, image.Url)
-	}
-	return urls
-}
