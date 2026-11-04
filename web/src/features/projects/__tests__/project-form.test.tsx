@@ -37,7 +37,7 @@ async function renderCreateForm() {
     id: 1,
     username: 'alice',
     display_name: 'Alice',
-    student_id: '24010001',
+    student_id: undefined,
     role: 1,
   })
   const client = new QueryClient({
@@ -135,6 +135,10 @@ describe('project form', () => {
       screen.getByRole('textbox', { name: 'Summary' }),
       'Project summary'
     )
+    const technologyInput = screen.getByPlaceholderText('Add a technology...')
+    await userEvent.click(technologyInput)
+    await userEvent.paste('React, Go')
+    await userEvent.tab()
     await userEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect((await screen.findAllByText('Content')).length).toBeGreaterThan(0)
 
@@ -165,12 +169,13 @@ describe('project form', () => {
           category_id: 1,
           title: 'New Project',
           summary: 'Project summary',
+          tech_stack: ['React', 'Go'],
           publication_status: 'published',
           members: expect.arrayContaining([
             expect.objectContaining({
               user_id: 1,
               name: 'Alice',
-              student_id: '24010001',
+              student_id: 'alice',
             }),
           ]),
         })
@@ -179,5 +184,15 @@ describe('project form', () => {
     await waitFor(() =>
       expect(router.state.location.pathname).toBe('/projects/8')
     )
+  })
+
+  it('renders without a duplicate public header inside authenticated content', async () => {
+    await renderCreateForm()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Publish a project' })
+    ).toBeVisible()
+    expect(screen.queryByRole('banner')).not.toBeInTheDocument()
+    expect(screen.getByRole('main')).toBeVisible()
   })
 })

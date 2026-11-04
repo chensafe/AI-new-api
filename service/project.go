@@ -551,6 +551,9 @@ func buildProjectMembers(tx *gorm.DB, ownerID int, inputs []ProjectMemberInput) 
 				input.Name = user.Username
 			}
 			input.StudentId = user.StudentId
+			if strings.TrimSpace(input.StudentId) == "" {
+				input.StudentId = user.Username
+			}
 		}
 
 		input.Name = strings.TrimSpace(input.Name)

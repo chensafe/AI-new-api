@@ -68,6 +68,23 @@ export function AdminProjectsTable() {
     p: pagination.pageIndex + 1,
     page_size: pagination.pageSize,
   })
+  const publicationLabel = publication
+    ? t(
+        PROJECT_PUBLICATION_STATUS_OPTIONS.find(
+          (option) => option.value === publication
+        )?.labelKey ?? ''
+      )
+    : t('All visibility')
+  const developmentLabel = development
+    ? t(
+        PROJECT_DEVELOPMENT_STATUS_OPTIONS.find(
+          (option) => option.value === development
+        )?.labelKey ?? ''
+      )
+    : t('All statuses')
+  const categoryLabel =
+    categoriesQuery.data?.find((category) => category.id === categoryId)
+      ?.name ?? t('All categories')
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -127,7 +144,7 @@ export function AdminProjectsTable() {
             aria-label={t('Filter by visibility')}
             className='w-36'
           >
-            <SelectValue />
+            <SelectValue>{publicationLabel}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='all'>{t('All visibility')}</SelectItem>
@@ -151,7 +168,7 @@ export function AdminProjectsTable() {
             aria-label={t('Filter by development status')}
             className='w-40'
           >
-            <SelectValue />
+            <SelectValue>{developmentLabel}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='all'>{t('All statuses')}</SelectItem>
@@ -170,7 +187,7 @@ export function AdminProjectsTable() {
           }}
         >
           <SelectTrigger aria-label={t('Filter by category')} className='w-40'>
-            <SelectValue />
+            <SelectValue>{categoryLabel}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='all'>{t('All categories')}</SelectItem>

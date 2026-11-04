@@ -103,7 +103,15 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
               }
             >
               <SelectTrigger id='project-filter-development' className='w-full'>
-                <SelectValue />
+                <SelectValue>
+                  {draft.development
+                    ? t(
+                        PROJECT_DEVELOPMENT_STATUS_OPTIONS.find(
+                          (option) => option.value === draft.development
+                        )?.labelKey ?? ''
+                      )
+                    : t('All statuses')}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value='all'>{t('All statuses')}</SelectItem>

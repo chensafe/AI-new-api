@@ -57,7 +57,7 @@ export function ProjectMemberEditor(props: ProjectMemberEditorProps) {
         props.currentUser.display_name ||
         props.currentUser.username ||
         t('Project owner'),
-      student_id: props.currentUser.student_id,
+      student_id: props.currentUser.student_id || props.currentUser.username,
       role: t('Maintainer'),
     })
   }

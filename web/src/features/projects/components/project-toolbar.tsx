@@ -42,6 +42,9 @@ type ProjectToolbarProps = {
 
 export function ProjectToolbar(props: ProjectToolbarProps) {
   const { t } = useTranslation()
+  const selectedSort = PROJECT_SORT_OPTIONS.find(
+    (option) => option.value === props.sort
+  )
 
   return (
     <div className='flex flex-wrap items-center justify-between gap-3'>
@@ -54,7 +57,9 @@ export function ProjectToolbar(props: ProjectToolbarProps) {
           onValueChange={(value) => props.onSortChange(value as ProjectSort)}
         >
           <SelectTrigger aria-label={t('Sort projects')} className='h-8 w-36'>
-            <SelectValue />
+            <SelectValue>
+              {selectedSort ? t(selectedSort.labelKey) : ''}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             {PROJECT_SORT_OPTIONS.map((option) => (

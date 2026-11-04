@@ -313,6 +313,25 @@ func TestProjectMutationLinkedMemberRules(t *testing.T) {
 	assert.ErrorIs(t, err, ErrProjectMemberLinkedUserForbidden)
 }
 
+func TestProjectMutationLinkedMemberUsesUsernameAsStudentIDFallback(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	require.NoError(t, db.Model(&model.User{}).
+		Where("id = ?", fixture.owner.Id).
+		Update("student_id", "").Error)
+
+	input := validProjectMutationInput(fixture.category.Id)
+	input.Members = []ProjectMemberInput{{
+		UserId: fixture.owner.Id,
+		Role:   "Owner",
+	}}
+
+	project, err := CreateProject(fixture.owner.Id, input)
+	require.NoError(t, err)
+	require.Len(t, project.Members, 1)
+	assert.Equal(t, fixture.owner.Username, project.Members[0].StudentId)
+}
+
 func TestProjectMutationLinkedUsersLoadedOnce(t *testing.T) {
 	db := useProjectMutationServiceTestDB(t)
 	fixture := seedProjectMutationServiceFixture(t, db)
