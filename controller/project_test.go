@@ -798,6 +798,7 @@ func TestProjectCRUDControllerCreateAndUpdate(t *testing.T) {
 	assert.Equal(t, "Project Toolkit", created.Data.Title)
 	assert.Equal(t, "Go, React", created.Data.TechStack)
 	require.Len(t, created.Data.Members, 1)
+	assert.Equal(t, "external-1", created.Data.Members[0].StudentId)
 	require.Len(t, created.Data.Images, 1)
 
 	updateBody := validProjectMutationRequestBody(category.Id)

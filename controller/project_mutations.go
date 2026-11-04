@@ -79,6 +79,7 @@ type ownedProjectMemberResponse struct {
 	Id         int    `json:"id"`
 	UserId     int    `json:"user_id,omitempty"`
 	Name       string `json:"name"`
+	StudentId  string `json:"student_id,omitempty"`
 	Role       string `json:"role"`
 	AvatarUrl  string `json:"avatar_url,omitempty"`
 	ProfileUrl string `json:"profile_url,omitempty"`
@@ -353,6 +354,7 @@ func toOwnedProjectResponse(project *model.Project) ownedProjectResponse {
 				Id:         member.Id,
 				UserId:     member.UserId,
 				Name:       member.Name,
+				StudentId:  ownedProjectMemberStudentId(member),
 				Role:       member.Role,
 				AvatarUrl:  member.AvatarUrl,
 				ProfileUrl: member.ProfileUrl,
@@ -371,6 +373,13 @@ func toOwnedProjectResponse(project *model.Project) ownedProjectResponse {
 		}
 	}
 	return result
+}
+
+func ownedProjectMemberStudentId(member model.ProjectMember) string {
+	if member.UserId > 0 {
+		return ""
+	}
+	return member.StudentId
 }
 
 func writeProjectMutationError(c *gin.Context, err error) {
