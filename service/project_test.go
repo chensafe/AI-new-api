@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -76,6 +77,7 @@ func useProjectMutationServiceTestDBDialect(t *testing.T, dialect, dsn string) *
 		require.NoError(t, db.Migrator().DropTable(
 			&model.ProjectLike{},
 			&model.ProjectImage{},
+			&model.ProjectImageUpload{},
 			&model.ProjectMember{},
 			&model.Project{},
 			&model.ProjectCategory{},
@@ -89,6 +91,7 @@ func useProjectMutationServiceTestDBDialect(t *testing.T, dialect, dsn string) *
 		&model.Project{},
 		&model.ProjectMember{},
 		&model.ProjectImage{},
+		&model.ProjectImageUpload{},
 		&model.ProjectLike{},
 	))
 	return db
@@ -663,6 +666,186 @@ func TestProjectMutationRollbackOnRelationFailure(t *testing.T) {
 	require.NoError(t, db.Where("project_id = ?", project.Id).Find(&storedImages).Error)
 	require.Len(t, storedImages, 1)
 	assert.Equal(t, "/api/project-images/screenshot.png", storedImages[0].Url)
+}
+
+func TestProjectImageLifecycleTracksAndRemovesUploads(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	directory := t.TempDir()
+	t.Setenv("PROJECT_IMAGE_DIR", directory)
+
+	oldFilename := strings.Repeat("a", 32) + ".png"
+	newFilename := strings.Repeat("b", 32) + ".png"
+	require.NoError(t, os.WriteFile(filepath.Join(directory, oldFilename), []byte("old"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(directory, newFilename), []byte("new"), 0o600))
+	uploads := []model.ProjectImageUpload{
+		{
+			UploaderId: fixture.owner.Id,
+			Filename:   oldFilename,
+			Size:       3,
+			MimeType:   "image/png",
+			Width:      2,
+			Height:     2,
+			Status:     model.ProjectImageUploadStatusPending,
+		},
+		{
+			UploaderId: fixture.owner.Id,
+			Filename:   newFilename,
+			Size:       3,
+			MimeType:   "image/png",
+			Width:      2,
+			Height:     2,
+			Status:     model.ProjectImageUploadStatusPending,
+		},
+	}
+	require.NoError(t, db.Create(&uploads).Error)
+
+	input := validProjectMutationInput(fixture.category.Id)
+	input.Images = []ProjectImageInput{{Url: "/api/project-images/" + oldFilename}}
+	project, err := CreateProject(fixture.owner.Id, input)
+	require.NoError(t, err)
+	var storedOldUpload model.ProjectImageUpload
+	require.NoError(t, db.First(&storedOldUpload, uploads[0].Id).Error)
+	assert.Equal(t, model.ProjectImageUploadStatusAttached, storedOldUpload.Status)
+
+	update := validProjectMutationInput(fixture.category.Id)
+	update.Images = []ProjectImageInput{{Url: "/api/project-images/" + newFilename}}
+	_, err = UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, fullProjectUpdateInput(update))
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(directory, oldFilename))
+	assert.FileExists(t, filepath.Join(directory, newFilename))
+	assert.ErrorIs(t, db.First(&model.ProjectImageUpload{}, uploads[0].Id).Error, gorm.ErrRecordNotFound)
+	var storedNewUpload model.ProjectImageUpload
+	require.NoError(t, db.First(&storedNewUpload, uploads[1].Id).Error)
+	assert.Equal(t, model.ProjectImageUploadStatusAttached, storedNewUpload.Status)
+
+	_, err = DeleteProject(project.Id, fixture.owner.Id, common.RoleCommonUser)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(directory, newFilename))
+	assert.ErrorIs(t, db.First(&model.ProjectImageUpload{}, uploads[1].Id).Error, gorm.ErrRecordNotFound)
+}
+
+func TestProjectImageCleanupRemovesStaleOrphansAndPreservesReferences(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	directory := t.TempDir()
+	t.Setenv("PROJECT_IMAGE_DIR", directory)
+	now := time.Now()
+	stale := now.Add(-2 * projectImageOrphanGracePeriod)
+
+	referencedFilename := strings.Repeat("a", 32) + ".png"
+	staleFilename := strings.Repeat("b", 32) + ".png"
+	recentFilename := strings.Repeat("c", 32) + ".png"
+	untrackedFilename := strings.Repeat("d", 32) + ".png"
+	for _, filename := range []string{referencedFilename, staleFilename, recentFilename, untrackedFilename} {
+		require.NoError(t, os.WriteFile(filepath.Join(directory, filename), []byte(filename), 0o600))
+	}
+	require.NoError(t, os.Chtimes(filepath.Join(directory, untrackedFilename), stale, stale))
+
+	uploads := []model.ProjectImageUpload{
+		{UploaderId: fixture.owner.Id, Filename: referencedFilename, Size: 1, MimeType: "image/png", Width: 2, Height: 2, Status: model.ProjectImageUploadStatusAttached},
+		{UploaderId: fixture.owner.Id, Filename: staleFilename, Size: 1, MimeType: "image/png", Width: 2, Height: 2, Status: model.ProjectImageUploadStatusPending},
+		{UploaderId: fixture.owner.Id, Filename: recentFilename, Size: 1, MimeType: "image/png", Width: 2, Height: 2, Status: model.ProjectImageUploadStatusPending},
+	}
+	require.NoError(t, db.Create(&uploads).Error)
+	require.NoError(t, db.Model(&model.ProjectImageUpload{}).
+		Where("id = ?", uploads[0].Id).
+		UpdateColumns(map[string]any{"created_at": stale.Unix(), "updated_at": stale.Unix()}).Error)
+	require.NoError(t, db.Model(&model.ProjectImageUpload{}).
+		Where("id = ?", uploads[1].Id).
+		UpdateColumns(map[string]any{"created_at": stale.Unix(), "updated_at": stale.Unix()}).Error)
+
+	project := model.Project{
+		OwnerId: fixture.owner.Id, CategoryId: fixture.category.Id, Title: "Referenced image",
+		Summary: "Summary", Description: "Description",
+		PublicationStatus: model.ProjectPublicationStatusDraft,
+		DevelopmentStatus: model.ProjectDevelopmentStatusDeveloping,
+	}
+	require.NoError(t, db.Create(&project).Error)
+	require.NoError(t, db.Create(&model.ProjectImage{
+		ProjectId: project.Id,
+		Url:       "/api/project-images/" + referencedFilename,
+	}).Error)
+
+	result, err := cleanupProjectImagesAt(context.Background(), now)
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.DeletedFiles)
+	assert.NoFileExists(t, filepath.Join(directory, staleFilename))
+	assert.NoFileExists(t, filepath.Join(directory, untrackedFilename))
+	assert.FileExists(t, filepath.Join(directory, referencedFilename))
+	assert.FileExists(t, filepath.Join(directory, recentFilename))
+	var storedReferencedUpload model.ProjectImageUpload
+	require.NoError(t, db.First(&storedReferencedUpload, uploads[0].Id).Error)
+	assert.Equal(t, model.ProjectImageUploadStatusAttached, storedReferencedUpload.Status)
+	assert.ErrorIs(t, db.First(&model.ProjectImageUpload{}, uploads[1].Id).Error, gorm.ErrRecordNotFound)
+	require.NoError(t, db.First(&model.ProjectImageUpload{}, uploads[2].Id).Error)
+}
+
+func TestProjectImageLifecyclePreservesSharedReferences(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	directory := t.TempDir()
+	t.Setenv("PROJECT_IMAGE_DIR", directory)
+	filename := strings.Repeat("f", 32) + ".png"
+	imageURL := "/api/project-images/" + filename
+	require.NoError(t, os.WriteFile(filepath.Join(directory, filename), []byte("shared"), 0o600))
+	upload := model.ProjectImageUpload{
+		UploaderId: fixture.owner.Id,
+		Filename:   filename,
+		Size:       6,
+		MimeType:   "image/png",
+		Width:      2,
+		Height:     2,
+		Status:     model.ProjectImageUploadStatusPending,
+	}
+	require.NoError(t, db.Create(&upload).Error)
+
+	firstInput := validProjectMutationInput(fixture.category.Id)
+	firstInput.Images = []ProjectImageInput{{Url: imageURL}}
+	first, err := CreateProject(fixture.owner.Id, firstInput)
+	require.NoError(t, err)
+	secondInput := validProjectMutationInput(fixture.category.Id)
+	secondInput.Images = []ProjectImageInput{{Url: imageURL}}
+	second, err := CreateProject(fixture.other.Id, secondInput)
+	require.NoError(t, err)
+
+	_, err = DeleteProject(first.Id, fixture.owner.Id, common.RoleCommonUser)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(directory, filename))
+	var stored model.ProjectImageUpload
+	require.NoError(t, db.First(&stored, upload.Id).Error)
+	assert.Equal(t, model.ProjectImageUploadStatusAttached, stored.Status)
+
+	_, err = DeleteProject(second.Id, fixture.other.Id, common.RoleCommonUser)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(directory, filename))
+	assert.ErrorIs(t, db.First(&model.ProjectImageUpload{}, upload.Id).Error, gorm.ErrRecordNotFound)
+}
+
+func TestProjectImageCleanupDeletesStaleMetadataWhenDirectoryIsMissing(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+	directory := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("PROJECT_IMAGE_DIR", directory)
+	upload := model.ProjectImageUpload{
+		UploaderId: fixture.owner.Id,
+		Filename:   strings.Repeat("a", 32) + ".png",
+		Size:       3,
+		MimeType:   "image/png",
+		Width:      2,
+		Height:     2,
+		Status:     model.ProjectImageUploadStatusPending,
+	}
+	require.NoError(t, db.Create(&upload).Error)
+	stale := time.Now().Add(-2 * projectImageOrphanGracePeriod)
+	require.NoError(t, db.Model(&model.ProjectImageUpload{}).
+		Where("id = ?", upload.Id).
+		UpdateColumns(map[string]any{"created_at": stale.Unix(), "updated_at": stale.Unix()}).Error)
+
+	result, err := cleanupProjectImagesAt(context.Background(), time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.DeletedFiles)
+	assert.ErrorIs(t, db.First(&model.ProjectImageUpload{}, upload.Id).Error, gorm.ErrRecordNotFound)
 }
 
 func TestProjectCRUDPropagatesModelBudgetErrors(t *testing.T) {

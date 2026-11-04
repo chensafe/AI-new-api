@@ -115,6 +115,26 @@ type ProjectImage struct {
 	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
+type ProjectImageUploadStatus string
+
+const (
+	ProjectImageUploadStatusPending  ProjectImageUploadStatus = "pending"
+	ProjectImageUploadStatusAttached ProjectImageUploadStatus = "attached"
+)
+
+type ProjectImageUpload struct {
+	Id         int                      `json:"id"`
+	UploaderId int                      `json:"uploader_id" gorm:"not null;index:idx_project_image_uploads_uploader_id"`
+	Filename   string                   `json:"filename" gorm:"size:80;not null;uniqueIndex:idx_project_image_uploads_filename"`
+	Size       int64                    `json:"size" gorm:"not null"`
+	MimeType   string                   `json:"mime_type" gorm:"size:64;not null"`
+	Width      int                      `json:"width" gorm:"not null"`
+	Height     int                      `json:"height" gorm:"not null"`
+	Status     ProjectImageUploadStatus `json:"status" gorm:"size:16;not null;index:idx_project_image_uploads_status"`
+	CreatedAt  int64                    `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt  int64                    `json:"updated_at" gorm:"autoUpdateTime"`
+}
+
 type ProjectLike struct {
 	Id        int            `json:"id"`
 	ProjectId int            `json:"project_id" gorm:"not null;uniqueIndex:idx_project_likes_project_user,priority:1"`

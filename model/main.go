@@ -353,6 +353,7 @@ func migrateDB() error {
 		&Project{},
 		&ProjectMember{},
 		&ProjectImage{},
+		&ProjectImageUpload{},
 		&ProjectLike{},
 		&UserSession{},
 		&AuthFlow{},

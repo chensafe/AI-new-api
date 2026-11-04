@@ -75,6 +75,30 @@ func projectImageTestAnimatedPNG(t *testing.T) []byte {
 	return append(append(append([]byte{}, data[:insertAt]...), chunk...), data[insertAt:]...)
 }
 
+func projectImageTestAnimatedWebP(t *testing.T) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString("UklGRjYBAABXRUJQVlA4WAoAAAACAAAABwAABwAAQU5JTQYAAAD/////AABBTk1GnAAAAAAAAAAAAAcAAAcAAPQBAAJWUDgghAAAAJACAJ0BKggACAACADQlsAJ0MoA6QApUpcrXQxZgAP7xvH4Mzb5PUl9i8SYs9LsFD/mLNfTXj+3K+k/E8uCJ8vCnQEvw9SdXs9lPAjJ3odwBPlSj/8dnY7CkJkH77/lRVtH//KBw/5UP9ORJax/E7974hFQGF5P97z3xQ9bdz/mhn0gAAEFOTUZmAAAAAAAAAwAABwAAAQAA9AEAAFZQOCBOAAAAtAIAnQEqCAACAAAANCWoAnRHAH8AygD9AAUqbGagAP7nSYH9b/tXyV8HYjP/+PlcTv+O9//x8rid4aP/+i118n//gN1//sWuvk/9FgAA")
+	require.NoError(t, err)
+	return data
+}
+
+func projectImageTestPNGWithDimensions(t *testing.T, width, height uint32) []byte {
+	t.Helper()
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[:4], width)
+	binary.BigEndian.PutUint32(ihdr[4:8], height)
+	ihdr[8] = 8
+	ihdr[9] = 6
+	chunkData := append([]byte("IHDR"), ihdr...)
+	chunk := make([]byte, 12+len(ihdr))
+	binary.BigEndian.PutUint32(chunk[:4], uint32(len(ihdr)))
+	copy(chunk[4:8], "IHDR")
+	copy(chunk[8:21], ihdr)
+	binary.BigEndian.PutUint32(chunk[21:], crc32.ChecksumIEEE(chunkData))
+	iend := []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82}
+	return append(append([]byte("\x89PNG\r\n\x1a\n"), chunk...), iend...)
+}
+
 func projectImageMultipartRequest(
 	t *testing.T,
 	files []struct {
@@ -688,7 +712,7 @@ func useProjectMutationTestDB(t *testing.T) *gorm.DB {
 		model.LOG_DB = previousLogDB
 		common.RedisEnabled = previousRedis
 	})
-	require.NoError(t, db.AutoMigrate(&model.ProjectMember{}, &model.ProjectImage{}, &model.ProjectLike{}, &model.AuditLog{}))
+	require.NoError(t, db.AutoMigrate(&model.ProjectMember{}, &model.ProjectImage{}, &model.ProjectImageUpload{}, &model.ProjectLike{}, &model.AuditLog{}))
 	return db
 }
 
@@ -1260,16 +1284,19 @@ func TestProjectMutationControllerMapsBudgetErrors(t *testing.T) {
 
 func TestProjectImageUploadAcceptsStaticFormatsAndServesThem(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
 	testCases := []struct {
 		name        string
 		filename    string
 		data        func(*testing.T) []byte
 		contentType string
 		extension   string
+		width       int
+		height      int
 	}{
-		{name: "jpeg", filename: "original.bin", data: projectImageTestJPEG, contentType: "image/jpeg", extension: ".jpg"},
-		{name: "png", filename: "original.txt", data: projectImageTestPNG, contentType: "image/png", extension: ".png"},
-		{name: "webp", filename: "original.dat", data: projectImageTestWebP, contentType: "image/webp", extension: ".webp"},
+		{name: "jpeg", filename: "original.bin", data: projectImageTestJPEG, contentType: "image/jpeg", extension: ".jpg", width: 2, height: 2},
+		{name: "png", filename: "original.txt", data: projectImageTestPNG, contentType: "image/png", extension: ".png", width: 2, height: 2},
+		{name: "webp", filename: "original.dat", data: projectImageTestWebP, contentType: "image/webp", extension: ".webp", width: 1, height: 1},
 	}
 
 	for _, testCase := range testCases {
@@ -1289,7 +1316,7 @@ func TestProjectImageUploadAcceptsStaticFormatsAndServesThem(t *testing.T) {
 			require.True(t, strings.HasPrefix(response.Data.Url, "/api/project-images/"), response.Data.Url)
 
 			filename := strings.TrimPrefix(response.Data.Url, "/api/project-images/")
-			assert.True(t, projectImageFilenamePattern.MatchString(filename), filename)
+			assert.True(t, service.IsProjectImageFilename(filename), filename)
 			assert.True(t, strings.HasSuffix(filename, testCase.extension), filename)
 			assert.NotContains(t, filename, testCase.filename)
 
@@ -1306,6 +1333,15 @@ func TestProjectImageUploadAcceptsStaticFormatsAndServesThem(t *testing.T) {
 			stored, err := os.ReadFile(filepath.Join(directory, filename))
 			require.NoError(t, err)
 			assert.Equal(t, data, stored)
+
+			var upload model.ProjectImageUpload
+			require.NoError(t, db.Where("filename = ?", filename).First(&upload).Error)
+			assert.Equal(t, 42, upload.UploaderId)
+			assert.EqualValues(t, len(data), upload.Size)
+			assert.Equal(t, testCase.contentType, upload.MimeType)
+			assert.Equal(t, testCase.width, upload.Width)
+			assert.Equal(t, testCase.height, upload.Height)
+			assert.Equal(t, model.ProjectImageUploadStatusPending, upload.Status)
 		})
 	}
 }
@@ -1336,6 +1372,13 @@ func TestProjectImageUploadRejectsInvalidFiles(t *testing.T) {
 			wantKey:    ProjectImageUnsupportedTypeMessage,
 		},
 		{
+			name:       "animated WebP",
+			filename:   "animated.webp",
+			data:       projectImageTestAnimatedWebP(t),
+			wantStatus: http.StatusUnsupportedMediaType,
+			wantKey:    ProjectImageUnsupportedTypeMessage,
+		},
+		{
 			name:       "empty file",
 			filename:   "empty.png",
 			data:       nil,
@@ -1345,9 +1388,23 @@ func TestProjectImageUploadRejectsInvalidFiles(t *testing.T) {
 		{
 			name:       "oversized file",
 			filename:   "large.png",
-			data:       bytes.Repeat([]byte{0x01}, int(projectImageMaxBytes)+1),
+			data:       bytes.Repeat([]byte{0x01}, int(service.ProjectImageMaxBytes)+1),
 			wantStatus: http.StatusRequestEntityTooLarge,
 			wantKey:    ProjectImageTooLargeMessage,
+		},
+		{
+			name:       "width exceeds maximum",
+			filename:   "wide.png",
+			data:       projectImageTestPNGWithDimensions(t, 8193, 1),
+			wantStatus: http.StatusUnprocessableEntity,
+			wantKey:    ProjectImageDimensionsTooLargeMessage,
+		},
+		{
+			name:       "pixel count exceeds maximum",
+			filename:   "pixels.png",
+			data:       projectImageTestPNGWithDimensions(t, 8192, 4884),
+			wantStatus: http.StatusUnprocessableEntity,
+			wantKey:    ProjectImageDimensionsTooLargeMessage,
 		},
 		{
 			name:       "filename traversal",
@@ -1410,6 +1467,26 @@ func TestProjectImageUploadRejectsMalformedAndMultipleFileRequests(t *testing.T)
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), ProjectImageMultipleFilesMessage)
 	})
+
+	t.Run("wrong field name", func(t *testing.T) {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, err := writer.CreateFormFile("image", "screenshot.png")
+		require.NoError(t, err)
+		_, err = part.Write(projectImageTestPNG(t))
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/projects/images", &body)
+		request.Header.Set("Content-Type", writer.FormDataContentType())
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = request
+		context.Set("id", 42)
+		UploadProjectImage(context)
+
+		assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		assert.Contains(t, recorder.Body.String(), ProjectImageInvalidFieldMessage)
+	})
 }
 
 func TestProjectImageServingRejectsTraversalAndDisguisedFiles(t *testing.T) {
@@ -1428,4 +1505,25 @@ func TestProjectImageServingRejectsTraversalAndDisguisedFiles(t *testing.T) {
 	disguised := callProjectImageGet(disguisedFilename)
 	assert.Equal(t, http.StatusNotFound, disguised.Code)
 	assert.NotContains(t, disguised.Body.String(), "not an image")
+
+	symlinkFilename := strings.Repeat("b", 32) + ".png"
+	if err := os.Symlink(filepath.Join(parent, "secret.png"), filepath.Join(directory, symlinkFilename)); err == nil {
+		symlink := callProjectImageGet(symlinkFilename)
+		assert.Equal(t, http.StatusNotFound, symlink.Code)
+	}
+}
+
+func TestProjectImageStorageRejectsSymlinkedDirectory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	target := t.TempDir()
+	parent := t.TempDir()
+	alias := filepath.Join(parent, "project-images")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Skipf("symlink is unavailable: %v", err)
+	}
+	t.Setenv("PROJECT_IMAGE_DIR", alias)
+
+	recorder := callProjectImageUpload(t, "screenshot.png", projectImageTestPNG(t))
+	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), ProjectImageStorageUnavailableMessage)
 }

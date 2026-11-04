@@ -123,6 +123,9 @@ func CreateProject(ownerID int, input ProjectMutationInput) (*model.Project, err
 		if err := createProjectRelations(tx, project.Id, members, images); err != nil {
 			return err
 		}
+		if err := markProjectImagesAttached(tx, images); err != nil {
+			return err
+		}
 		return loadProjectMutationResult(tx, project.Id, &project)
 	})
 	if err != nil {
@@ -133,6 +136,7 @@ func CreateProject(ownerID int, input ProjectMutationInput) (*model.Project, err
 
 func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) (*model.Project, error) {
 	var project model.Project
+	var projectImageDeletes []model.ProjectImageUpload
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.LockProjectForUpdate(tx).First(&project, projectID).Error; err != nil {
 			return err
@@ -157,11 +161,17 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 			}
 		}
 		var images []model.ProjectImage
+		var oldImageURLs []string
 		if patch.Images != nil {
 			images, err = buildProjectImages(*patch.Images)
 			if err != nil {
 				return err
 			}
+			var oldImages []model.ProjectImage
+			if err := tx.Where("project_id = ?", project.Id).Find(&oldImages).Error; err != nil {
+				return err
+			}
+			oldImageURLs = projectImageURLs(oldImages)
 		}
 
 		applyProjectMutation(&project, input)
@@ -177,17 +187,26 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 			if err := replaceProjectImages(tx, project.Id, images); err != nil {
 				return err
 			}
+			if err := markProjectImagesAttached(tx, images); err != nil {
+				return err
+			}
+			projectImageDeletes, err = collectUnreferencedProjectImageUploads(tx, oldImageURLs)
+			if err != nil {
+				return err
+			}
 		}
 		return loadProjectMutationResult(tx, project.Id, &project)
 	})
 	if err != nil {
 		return nil, err
 	}
+	deleteProjectImageUploads(projectImageDeletes)
 	return &project, nil
 }
 
 func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
 	var project model.Project
+	var projectImageDeletes []model.ProjectImageUpload
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.LockProjectForUpdate(tx).First(&project, projectID).Error; err != nil {
 			return err
@@ -195,6 +214,11 @@ func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
 		if !canManageProject(actorID, actorRole, project.OwnerId) {
 			return ErrProjectForbidden
 		}
+		var projectImages []model.ProjectImage
+		if err := tx.Where("project_id = ?", projectID).Find(&projectImages).Error; err != nil {
+			return err
+		}
+		removedImageURLs := projectImageURLs(projectImages)
 		if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectMember{}).Error; err != nil {
 			return err
 		}
@@ -204,11 +228,17 @@ func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
 		if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectLike{}).Error; err != nil {
 			return err
 		}
+		removedUploads, err := collectUnreferencedProjectImageUploads(tx, removedImageURLs)
+		if err != nil {
+			return err
+		}
+		projectImageDeletes = removedUploads
 		return tx.Delete(&project).Error
 	})
 	if err != nil {
 		return nil, err
 	}
+	deleteProjectImageUploads(projectImageDeletes)
 	return &project, nil
 }
 

@@ -435,6 +435,68 @@ func TestProjectModelIndexesAndUniqueLike(t *testing.T) {
 	assert.Error(t, db.Create(&ProjectLike{ProjectId: project.Id, UserId: owner.Id}).Error)
 }
 
+func TestProjectImageUploadModelMetadataAndIndexes(t *testing.T) {
+	db := openProjectTestDB(t, "sqlite")
+	migrateProjectTestModels(t, db)
+
+	upload := ProjectImageUpload{
+		UploaderId: 7,
+		Filename:   strings.Repeat("a", 32) + ".webp",
+		Size:       1234,
+		MimeType:   "image/webp",
+		Width:      640,
+		Height:     480,
+		Status:     ProjectImageUploadStatusPending,
+	}
+	require.NoError(t, db.Create(&upload).Error)
+	assert.Positive(t, upload.Id)
+	assert.Positive(t, upload.CreatedAt)
+	assert.Positive(t, upload.UpdatedAt)
+	assert.True(t, db.Migrator().HasIndex(&ProjectImageUpload{}, "idx_project_image_uploads_filename"))
+	assert.True(t, db.Migrator().HasIndex(&ProjectImageUpload{}, "idx_project_image_uploads_status"))
+
+	duplicate := upload
+	duplicate.Id = 0
+	assert.Error(t, db.Create(&duplicate).Error)
+}
+
+func TestProjectImageUploadMigrationPreservesExistingProjectImages(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openProjectTestDB(t, dialect)
+			require.NoError(t, db.AutoMigrate(
+				&User{},
+				&ProjectCategory{},
+				&Project{},
+				&ProjectImage{},
+			))
+			owner := User{Username: "upload-migration-owner", Password: "hash", AffCode: "upload-migration-aff"}
+			require.NoError(t, db.Create(&owner).Error)
+			category := ProjectCategory{Name: "Upload Migration", Enabled: true}
+			require.NoError(t, db.Create(&category).Error)
+			project := Project{
+				OwnerId: owner.Id, CategoryId: category.Id, Title: "Existing project",
+				Summary: "Summary", Description: "Description",
+				PublicationStatus: ProjectPublicationStatusDraft,
+				DevelopmentStatus: ProjectDevelopmentStatusDeveloping,
+			}
+			require.NoError(t, db.Create(&project).Error)
+			image := ProjectImage{ProjectId: project.Id, Url: "/api/project-images/" + strings.Repeat("a", 32) + ".png"}
+			require.NoError(t, db.Create(&image).Error)
+
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&ProjectImageUpload{}))
+			}
+
+			var stored ProjectImage
+			require.NoError(t, db.First(&stored, image.Id).Error)
+			assert.Equal(t, image.Url, stored.Url)
+			assert.True(t, db.Migrator().HasTable(&ProjectImageUpload{}))
+			assert.True(t, db.Migrator().HasIndex(&ProjectImageUpload{}, "idx_project_image_uploads_filename"))
+		})
+	}
+}
+
 func TestProjectDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -463,6 +525,16 @@ func TestProjectDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&ProjectImage{ProjectId: project.Id, Url: "/project-images/matrix.webp"}).Error)
 			require.NoError(t, db.Create(&ProjectLike{ProjectId: project.Id, UserId: 7}).Error)
 			assert.Error(t, db.Create(&ProjectLike{ProjectId: project.Id, UserId: 7}).Error)
+			upload := ProjectImageUpload{
+				UploaderId: owner.Id,
+				Filename:   strings.Repeat("e", 32) + ".png",
+				Size:       3,
+				MimeType:   "image/png",
+				Width:      2,
+				Height:     2,
+				Status:     ProjectImageUploadStatusPending,
+			}
+			require.NoError(t, db.Create(&upload).Error)
 
 			var loaded Project
 			require.NoError(t, db.
@@ -477,6 +549,9 @@ func TestProjectDatabaseMatrix(t *testing.T) {
 			assert.Len(t, loaded.Likes, 1)
 			assert.Positive(t, loaded.CreatedAt)
 			assert.Positive(t, loaded.UpdatedAt)
+			var storedUpload ProjectImageUpload
+			require.NoError(t, db.First(&storedUpload, upload.Id).Error)
+			assert.Equal(t, ProjectImageUploadStatusPending, storedUpload.Status)
 		})
 	}
 }
@@ -526,6 +601,7 @@ func openProjectTestDB(t *testing.T, dialect string) *gorm.DB {
 		require.NoError(t, db.Migrator().DropTable(
 			&ProjectLike{},
 			&ProjectImage{},
+			&ProjectImageUpload{},
 			&ProjectMember{},
 			&Project{},
 			&ProjectCategory{},
@@ -545,6 +621,7 @@ func migrateProjectTestModels(t *testing.T, db *gorm.DB) {
 			&Project{},
 			&ProjectMember{},
 			&ProjectImage{},
+			&ProjectImageUpload{},
 			&ProjectLike{},
 		))
 	}

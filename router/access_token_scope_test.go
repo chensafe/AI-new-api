@@ -158,6 +158,7 @@ func setupProjectRouteTestDB(t *testing.T) *gorm.DB {
 		&model.Project{},
 		&model.ProjectMember{},
 		&model.ProjectImage{},
+		&model.ProjectImageUpload{},
 		&model.ProjectLike{},
 	))
 	return db

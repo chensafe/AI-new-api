@@ -2,41 +2,38 @@ package controller
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"image/jpeg"
 	"image/png"
 	"io"
 	"mime"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/image/webp"
 )
 
 const (
-	ProjectImageInvalidRequestMessage        = "Invalid project image request"
-	ProjectImageUnsupportedTypeMessage       = "Project images must be JPEG, PNG, or WebP"
-	ProjectImageEmptyMessage                 = "Project image file is empty"
-	ProjectImageTooLargeMessage              = "Project image must be 5 MiB or smaller"
-	ProjectImageMultipleFilesMessage         = "Only one project image can be uploaded at a time"
-	ProjectImageInvalidFilenameMessage       = "Invalid project image filename"
-	ProjectImageNotFoundMessage              = "Project image not found"
-	ProjectImageUploadFailedMessage          = "Project image upload failed"
-	projectImageUploadFieldName              = "file"
-	projectImageMaxBytes               int64 = 5 << 20
-	projectImageMaxUploadBytes         int64 = projectImageMaxBytes + (1 << 20)
+	ProjectImageInvalidRequestMessage     = "Invalid project image request"
+	ProjectImageUnsupportedTypeMessage    = "Project images must be JPEG, PNG, or WebP"
+	ProjectImageEmptyMessage              = "Project image file is empty"
+	ProjectImageTooLargeMessage           = "Project image must be 5 MiB or smaller"
+	ProjectImageDimensionsTooLargeMessage = "Project image dimensions are too large"
+	ProjectImageMultipleFilesMessage      = "Only one project image can be uploaded at a time"
+	ProjectImageInvalidFieldMessage       = "Project image multipart field must be named file"
+	ProjectImageInvalidFilenameMessage    = "Invalid project image filename"
+	ProjectImageNotFoundMessage           = "Project image not found"
+	ProjectImageStorageUnavailableMessage = "Project image storage is unavailable"
+	projectImageUploadFieldName           = "file"
 )
 
-var projectImageFilenamePattern = regexp.MustCompile(`^[0-9a-f]{32}\.(jpg|png|webp)$`)
 var errUnsupportedProjectImage = errors.New("unsupported project image")
 
 type projectImageUploadResponse struct {
@@ -44,7 +41,7 @@ type projectImageUploadResponse struct {
 }
 
 func UploadProjectImage(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, projectImageMaxUploadBytes)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.ProjectImageMaxUploadBytes)
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageInvalidRequestMessage))
@@ -61,7 +58,11 @@ func UploadProjectImage(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageInvalidRequestMessage))
 			return
 		}
-
+		if part.FormName() != projectImageUploadFieldName {
+			_ = part.Close()
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageInvalidFieldMessage))
+			return
+		}
 		rawFilename, filenameErr := multipartFilename(part.Header.Get("Content-Disposition"))
 		if filenameErr != nil {
 			_ = part.Close()
@@ -70,7 +71,8 @@ func UploadProjectImage(c *gin.Context) {
 		}
 		if rawFilename == "" {
 			_ = part.Close()
-			continue
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageInvalidRequestMessage))
+			return
 		}
 		if imageData != nil {
 			_ = part.Close()
@@ -83,7 +85,7 @@ func UploadProjectImage(c *gin.Context) {
 			return
 		}
 
-		imageData, err = io.ReadAll(io.LimitReader(part, projectImageMaxBytes+1))
+		imageData, err = io.ReadAll(io.LimitReader(part, service.ProjectImageMaxBytes+1))
 		_ = part.Close()
 		if err != nil {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageInvalidRequestMessage))
@@ -93,7 +95,7 @@ func UploadProjectImage(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageEmptyMessage))
 			return
 		}
-		if int64(len(imageData)) > projectImageMaxBytes {
+		if int64(len(imageData)) > service.ProjectImageMaxBytes {
 			common.ApiErrorStatus(c, http.StatusRequestEntityTooLarge, common.NewMessage(ProjectImageTooLargeMessage))
 			return
 		}
@@ -103,46 +105,70 @@ func UploadProjectImage(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageInvalidRequestMessage))
 		return
 	}
-	_, extension, err := validateProjectImage(imageData)
+	contentType, extension, width, height, err := validateProjectImage(imageData)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusUnsupportedMediaType, common.NewMessage(ProjectImageUnsupportedTypeMessage))
 		return
 	}
-	filename, err := storeProjectImage(imageData, extension)
+	if width > service.ProjectImageMaxDimension ||
+		height > service.ProjectImageMaxDimension ||
+		int64(width)*int64(height) > service.ProjectImageMaxPixels {
+		common.ApiErrorStatus(c, http.StatusUnprocessableEntity, common.NewMessage(ProjectImageDimensionsTooLargeMessage))
+		return
+	}
+
+	filename, err := service.StoreProjectImageFile(imageData, extension)
 	if err != nil {
-		common.SysError(common.LogText("failed to store project image: %s", err.Error()))
-		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage(ProjectImageUploadFailedMessage))
+		writeProjectImageStorageError(c, err)
+		return
+	}
+	upload := model.ProjectImageUpload{
+		UploaderId: c.GetInt("id"),
+		Filename:   filename,
+		Size:       int64(len(imageData)),
+		MimeType:   contentType,
+		Width:      width,
+		Height:     height,
+		Status:     model.ProjectImageUploadStatusPending,
+	}
+	if err := model.CreateProjectImageUpload(&upload); err != nil {
+		_ = service.DeleteProjectImageFile(filename)
+		writeProjectImageStorageError(c, err)
 		return
 	}
 
 	common.ApiSuccess(c, projectImageUploadResponse{
-		Url: "/api/project-images/" + filename,
+		Url: service.ProjectImageURL(filename),
 	})
 }
 
 func GetProjectImage(c *gin.Context) {
 	filename := c.Param("filename")
-	if !safeStoredProjectImageFilename(filename) {
+	if !service.IsProjectImageFilename(filename) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(ProjectImageInvalidFilenameMessage))
 		return
 	}
-	imagePath, err := projectImagePath(filename)
+	file, _, err := service.OpenProjectImageFile(filename)
 	if err != nil {
+		if errors.Is(err, service.ErrProjectImageUntrustedDir) {
+			writeProjectImageStorageError(c, err)
+			return
+		}
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage(ProjectImageNotFoundMessage))
 		return
 	}
-	info, err := os.Lstat(imagePath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > projectImageMaxBytes {
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, service.ProjectImageMaxBytes+1))
+	if err != nil || int64(len(data)) > service.ProjectImageMaxBytes {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage(ProjectImageNotFoundMessage))
 		return
 	}
-	data, err := os.ReadFile(imagePath)
-	if err != nil {
-		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage(ProjectImageNotFoundMessage))
-		return
-	}
-	contentType, _, err := validateProjectImage(data)
-	if err != nil {
+	contentType, _, width, height, err := validateProjectImage(data)
+	if err != nil ||
+		width > service.ProjectImageMaxDimension ||
+		height > service.ProjectImageMaxDimension ||
+		int64(width)*int64(height) > service.ProjectImageMaxPixels {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage(ProjectImageNotFoundMessage))
 		return
 	}
@@ -150,6 +176,11 @@ func GetProjectImage(c *gin.Context) {
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Data(http.StatusOK, contentType, data)
+}
+
+func writeProjectImageStorageError(c *gin.Context, err error) {
+	common.SysError(common.LogText("project image storage failure: %s", err.Error()))
+	common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage(ProjectImageStorageUnavailableMessage))
 }
 
 func multipartFilename(contentDisposition string) (string, error) {
@@ -171,45 +202,38 @@ func safeOriginalProjectImageFilename(filename string) bool {
 	return path.Base(normalized) == normalized && filepath.Base(filename) == filename
 }
 
-func safeStoredProjectImageFilename(filename string) bool {
-	if filename == "" || filename == "." || filename == ".." {
-		return false
-	}
-	if filepath.Base(filename) != filename || path.Base(filename) != filename {
-		return false
-	}
-	return projectImageFilenamePattern.MatchString(filename)
-}
-
-func validateProjectImage(data []byte) (string, string, error) {
+func validateProjectImage(data []byte) (string, string, int, int, error) {
 	if len(data) == 0 {
-		return "", "", io.ErrUnexpectedEOF
+		return "", "", 0, 0, io.ErrUnexpectedEOF
 	}
 	contentType := http.DetectContentType(data)
 	switch contentType {
 	case "image/jpeg":
-		if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
-			return "", "", err
+		config, err := jpeg.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return "", "", 0, 0, err
 		}
-		return contentType, ".jpg", nil
+		return contentType, ".jpg", config.Width, config.Height, nil
 	case "image/png":
-		if _, err := png.DecodeConfig(bytes.NewReader(data)); err != nil {
-			return "", "", err
+		config, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return "", "", 0, 0, err
 		}
 		if isAnimatedPNG(data) {
-			return "", "", errUnsupportedProjectImage
+			return "", "", 0, 0, errUnsupportedProjectImage
 		}
-		return contentType, ".png", nil
+		return contentType, ".png", config.Width, config.Height, nil
 	case "image/webp":
-		if _, err := webp.DecodeConfig(bytes.NewReader(data)); err != nil {
-			return "", "", err
+		config, err := webp.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return "", "", 0, 0, err
 		}
 		if isAnimatedWebP(data) {
-			return "", "", errUnsupportedProjectImage
+			return "", "", 0, 0, errUnsupportedProjectImage
 		}
-		return contentType, ".webp", nil
+		return contentType, ".webp", config.Width, config.Height, nil
 	default:
-		return "", "", errUnsupportedProjectImage
+		return "", "", 0, 0, errUnsupportedProjectImage
 	}
 }
 
@@ -251,70 +275,4 @@ func isAnimatedWebP(data []byte) bool {
 		offset += 8 + length + length&1
 	}
 	return false
-}
-
-func storeProjectImage(data []byte, extension string) (string, error) {
-	directory, err := projectImageDirectory()
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return "", err
-	}
-
-	for range 5 {
-		filename, err := randomProjectImageFilename(extension)
-		if err != nil {
-			return "", err
-		}
-		imagePath := filepath.Join(directory, filename)
-		file, err := os.OpenFile(imagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
-		if os.IsExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		_, writeErr := file.Write(data)
-		closeErr := file.Close()
-		if writeErr != nil {
-			_ = os.Remove(imagePath)
-			return "", writeErr
-		}
-		if closeErr != nil {
-			_ = os.Remove(imagePath)
-			return "", closeErr
-		}
-		return filename, nil
-	}
-	return "", os.ErrExist
-}
-
-func randomProjectImageFilename(extension string) (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(value[:]) + extension, nil
-}
-
-func projectImagePath(filename string) (string, error) {
-	directory, err := projectImageDirectory()
-	if err != nil {
-		return "", err
-	}
-	imagePath := filepath.Join(directory, filename)
-	relative, err := filepath.Rel(directory, imagePath)
-	if err != nil || filepath.IsAbs(relative) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", os.ErrPermission
-	}
-	return imagePath, nil
-}
-
-func projectImageDirectory() (string, error) {
-	directory := strings.TrimSpace(os.Getenv("PROJECT_IMAGE_DIR"))
-	if directory == "" {
-		directory = filepath.Join("data", "project-images")
-	}
-	return filepath.Abs(directory)
 }
