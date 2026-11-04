@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,6 +15,8 @@ import (
 )
 
 const projectImageOrphanGracePeriod = 24 * time.Hour
+
+var ErrProjectImageUnavailable = errors.New("project image is unavailable")
 
 type ProjectImageCleanupResult struct {
 	DeletedFiles int `json:"deleted_files"`
@@ -32,39 +35,56 @@ func cleanupProjectImagesAt(ctx context.Context, now time.Time) (ProjectImageCle
 	}
 
 	tracked := make(map[string]struct{}, len(uploads))
-	for i := range uploads {
+	for _, candidate := range uploads {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		upload := uploads[i]
-		tracked[upload.Filename] = struct{}{}
-		if upload.UpdatedAt >= cutoff.Unix() {
-			continue
-		}
-		references, err := projectImageReferenceCount(upload.Filename)
+		tracked[candidate.Filename] = struct{}{}
+		var deleting *model.ProjectImageUpload
+		err := model.DB.Transaction(func(tx *gorm.DB) error {
+			var upload model.ProjectImageUpload
+			if err := model.LockProjectImageUploadByID(tx, candidate.Id).First(&upload).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return err
+			}
+			if upload.Status != model.ProjectImageUploadStatusDeleting && upload.UpdatedAt >= cutoff.Unix() {
+				return nil
+			}
+			references, err := projectImageReferenceCountWithDB(tx, upload.Filename)
+			if err != nil {
+				return err
+			}
+			if references > 0 {
+				if upload.Status != model.ProjectImageUploadStatusAttached {
+					return model.UpdateProjectImageUploadStatus(
+						tx,
+						[]string{upload.Filename},
+						model.ProjectImageUploadStatusAttached,
+						now.Unix(),
+					)
+				}
+				return nil
+			}
+			if err := model.UpdateProjectImageUploadStatus(
+				tx,
+				[]string{upload.Filename},
+				model.ProjectImageUploadStatusDeleting,
+				now.Unix(),
+			); err != nil {
+				return err
+			}
+			upload.Status = model.ProjectImageUploadStatusDeleting
+			deleting = &upload
+			return nil
+		})
 		if err != nil {
 			return result, err
 		}
-		if references > 0 {
-			if upload.Status != model.ProjectImageUploadStatusAttached {
-				if err := model.UpdateProjectImageUploadStatus(
-					model.DB,
-					[]string{upload.Filename},
-					model.ProjectImageUploadStatusAttached,
-					now.Unix(),
-				); err != nil {
-					return result, err
-				}
-			}
-			continue
+		if deleting != nil {
+			result.DeletedFiles += deleteProjectImageUploads([]model.ProjectImageUpload{*deleting})
 		}
-		if err := DeleteProjectImageFile(upload.Filename); err != nil {
-			return result, err
-		}
-		if err := model.DeleteProjectImageUpload(upload.Id); err != nil {
-			return result, err
-		}
-		result.DeletedFiles++
 	}
 
 	directory, err := trustedProjectImageDirectory(false)
@@ -111,67 +131,81 @@ func cleanupProjectImagesAt(ctx context.Context, now time.Time) (ProjectImageCle
 	return result, nil
 }
 
-func markProjectImagesAttached(tx *gorm.DB, images []model.ProjectImage) error {
-	filenames := projectImageFilenamesFromURLs(projectImageURLs(images))
-	if len(filenames) == 0 {
-		return nil
+func markProjectImageReferencesAttached(tx *gorm.DB, urls []string) error {
+	filenames := projectImageFilenamesFromURLs(urls)
+	slices.Sort(filenames)
+	for _, filename := range filenames {
+		var upload model.ProjectImageUpload
+		if err := model.LockProjectImageUploadByFilename(tx, filename).First(&upload).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectImageUnavailable
+			}
+			return err
+		}
+		if upload.Status == model.ProjectImageUploadStatusDeleting {
+			return ErrProjectImageUnavailable
+		}
+		if upload.Status != model.ProjectImageUploadStatusAttached {
+			if err := model.UpdateProjectImageUploadStatus(
+				tx,
+				[]string{filename},
+				model.ProjectImageUploadStatusAttached,
+				common.GetTimestamp(),
+			); err != nil {
+				return err
+			}
+		}
 	}
-	return model.UpdateProjectImageUploadStatus(
-		tx,
-		filenames,
-		model.ProjectImageUploadStatusAttached,
-		common.GetTimestamp(),
-	)
+	return nil
 }
 
-func collectUnreferencedProjectImageUploads(tx *gorm.DB, urls []string) ([]model.ProjectImageUpload, error) {
+func markProjectImageReferencesDeleting(tx *gorm.DB, urls []string) ([]model.ProjectImageUpload, error) {
 	filenames := projectImageFilenamesFromURLs(urls)
-	uploads, err := model.FindProjectImageUploadsByFilenames(tx, filenames)
-	if err != nil {
-		return nil, err
-	}
-	pending := make([]model.ProjectImageUpload, 0, len(uploads))
-	attachedFilenames := make([]string, 0, len(uploads))
-	for _, upload := range uploads {
-		references, err := projectImageReferenceCountWithDB(tx, upload.Filename)
+	slices.Sort(filenames)
+	deleting := make([]model.ProjectImageUpload, 0, len(filenames))
+	for _, filename := range filenames {
+		var upload model.ProjectImageUpload
+		if err := model.LockProjectImageUploadByFilename(tx, filename).First(&upload).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		references, err := projectImageReferenceCountWithDB(tx, filename)
 		if err != nil {
 			return nil, err
 		}
 		if references > 0 {
-			attachedFilenames = append(attachedFilenames, upload.Filename)
+			if upload.Status != model.ProjectImageUploadStatusAttached {
+				if err := model.UpdateProjectImageUploadStatus(
+					tx,
+					[]string{filename},
+					model.ProjectImageUploadStatusAttached,
+					common.GetTimestamp(),
+				); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
-		pending = append(pending, upload)
-	}
-	if len(attachedFilenames) > 0 {
-		if err := model.UpdateProjectImageUploadStatus(
-			tx,
-			attachedFilenames,
-			model.ProjectImageUploadStatusAttached,
-			common.GetTimestamp(),
-		); err != nil {
-			return nil, err
+		if upload.Status != model.ProjectImageUploadStatusDeleting {
+			if err := model.UpdateProjectImageUploadStatus(
+				tx,
+				[]string{filename},
+				model.ProjectImageUploadStatusDeleting,
+				common.GetTimestamp(),
+			); err != nil {
+				return nil, err
+			}
 		}
+		upload.Status = model.ProjectImageUploadStatusDeleting
+		deleting = append(deleting, upload)
 	}
-	if len(pending) == 0 {
-		return nil, nil
-	}
-	pendingFilenames := make([]string, 0, len(pending))
-	for _, upload := range pending {
-		pendingFilenames = append(pendingFilenames, upload.Filename)
-	}
-	if err := model.UpdateProjectImageUploadStatus(
-		tx,
-		pendingFilenames,
-		model.ProjectImageUploadStatusPending,
-		common.GetTimestamp(),
-	); err != nil {
-		return nil, err
-	}
-	return pending, nil
+	return deleting, nil
 }
 
-func deleteProjectImageUploads(uploads []model.ProjectImageUpload) {
+func deleteProjectImageUploads(uploads []model.ProjectImageUpload) int {
+	deleted := 0
 	for _, upload := range uploads {
 		if err := DeleteProjectImageFile(upload.Filename); err != nil {
 			common.SysError(common.LogText(
@@ -187,8 +221,11 @@ func deleteProjectImageUploads(uploads []model.ProjectImageUpload) {
 				upload.Id,
 				err.Error(),
 			))
+			continue
 		}
+		deleted++
 	}
+	return deleted
 }
 
 func projectImageReferenceCount(filename string) (int64, error) {
@@ -196,11 +233,24 @@ func projectImageReferenceCount(filename string) (int64, error) {
 }
 
 func projectImageReferenceCountWithDB(db *gorm.DB, filename string) (int64, error) {
-	var count int64
-	err := db.Model(&model.ProjectImage{}).
-		Where("url = ?", ProjectImageURL(filename)).
-		Count(&count).Error
-	return count, err
+	baseURL := ProjectImageURL(filename)
+	queryURL := baseURL + "?%"
+	var total int64
+	for _, query := range []struct {
+		model any
+		where string
+	}{
+		{model: &model.Project{}, where: "cover_image_url = ? OR cover_image_url LIKE ?"},
+		{model: &model.ProjectMember{}, where: "avatar_url = ? OR avatar_url LIKE ?"},
+		{model: &model.ProjectImage{}, where: "url = ? OR url LIKE ?"},
+	} {
+		var count int64
+		if err := db.Model(query.model).Where(query.where, baseURL, queryURL).Count(&count).Error; err != nil {
+			return 0, err
+		}
+		total += count
+	}
+	return total, nil
 }
 
 func projectImageFilenamesFromURLs(urls []string) []string {
@@ -220,8 +270,26 @@ func projectImageFilenamesFromURLs(urls []string) []string {
 	return filenames
 }
 
-func projectImageURLs(images []model.ProjectImage) []string {
-	urls := make([]string, 0, len(images))
+func projectImageReferencesFromProject(project *model.Project, members []model.ProjectMember, images []model.ProjectImage) []string {
+	urls := make([]string, 0, 1+len(members)+len(images))
+	if project != nil {
+		urls = append(urls, project.CoverImageUrl)
+	}
+	for _, member := range members {
+		urls = append(urls, member.AvatarUrl)
+	}
+	for _, image := range images {
+		urls = append(urls, image.Url)
+	}
+	return urls
+}
+
+func projectImageReferencesFromInput(coverImageURL string, members []ProjectMemberInput, images []ProjectImageInput) []string {
+	urls := make([]string, 0, 1+len(members)+len(images))
+	urls = append(urls, coverImageURL)
+	for _, member := range members {
+		urls = append(urls, member.AvatarUrl)
+	}
 	for _, image := range images {
 		urls = append(urls, image.Url)
 	}

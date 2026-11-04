@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -47,7 +48,11 @@ func ProjectImageURL(filename string) string {
 }
 
 func ProjectImageFilenameFromURL(value string) (string, bool) {
-	filename, found := strings.CutPrefix(strings.TrimSpace(value), projectImageURLPrefix)
+	parsed, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.User != nil || parsed.Fragment != "" {
+		return "", false
+	}
+	filename, found := strings.CutPrefix(parsed.Path, projectImageURLPrefix)
 	if !found || !IsProjectImageFilename(filename) {
 		return "", false
 	}

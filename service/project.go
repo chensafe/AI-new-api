@@ -115,15 +115,18 @@ func CreateProject(ownerID int, input ProjectMutationInput) (*model.Project, err
 		if err != nil {
 			return err
 		}
+		if err := markProjectImageReferencesAttached(
+			tx,
+			projectImageReferencesFromProject(&model.Project{CoverImageUrl: input.CoverImageUrl}, members, images),
+		); err != nil {
+			return err
+		}
 
 		project = projectModelFromMutation(ownerID, input)
 		if err := tx.Omit(clause.Associations).Create(&project).Error; err != nil {
 			return err
 		}
 		if err := createProjectRelations(tx, project.Id, members, images); err != nil {
-			return err
-		}
-		if err := markProjectImagesAttached(tx, images); err != nil {
 			return err
 		}
 		return loadProjectMutationResult(tx, project.Id, &project)
@@ -144,6 +147,19 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 		if !canManageProject(actorID, actorRole, project.OwnerId) {
 			return ErrProjectForbidden
 		}
+		var currentMembers []model.ProjectMember
+		if err := tx.Where("project_id = ?", project.Id).Find(&currentMembers).Error; err != nil {
+			return err
+		}
+		var currentImages []model.ProjectImage
+		if err := tx.Where("project_id = ?", project.Id).Find(&currentImages).Error; err != nil {
+			return err
+		}
+		referencesChanged := patch.CoverImageUrl != nil || patch.Members != nil || patch.Images != nil
+		var oldReferences []string
+		if referencesChanged {
+			oldReferences = projectImageReferencesFromProject(&project, currentMembers, currentImages)
+		}
 		if patch.CategoryId != nil && *patch.CategoryId <= 0 {
 			return ErrProjectCategoryInvalidID
 		}
@@ -160,18 +176,28 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 				return err
 			}
 		}
-		var images []model.ProjectImage
-		var oldImageURLs []string
+		finalMembers := currentMembers
+		if patch.Members != nil {
+			finalMembers = members
+		}
+		finalImages := currentImages
 		if patch.Images != nil {
-			images, err = buildProjectImages(*patch.Images)
+			finalImages, err = buildProjectImages(*patch.Images)
 			if err != nil {
 				return err
 			}
-			var oldImages []model.ProjectImage
-			if err := tx.Where("project_id = ?", project.Id).Find(&oldImages).Error; err != nil {
+		}
+		if referencesChanged {
+			if err := markProjectImageReferencesAttached(
+				tx,
+				projectImageReferencesFromProject(
+					&model.Project{CoverImageUrl: input.CoverImageUrl},
+					finalMembers,
+					finalImages,
+				),
+			); err != nil {
 				return err
 			}
-			oldImageURLs = projectImageURLs(oldImages)
 		}
 
 		applyProjectMutation(&project, input)
@@ -184,13 +210,12 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 			}
 		}
 		if patch.Images != nil {
-			if err := replaceProjectImages(tx, project.Id, images); err != nil {
+			if err := replaceProjectImages(tx, project.Id, finalImages); err != nil {
 				return err
 			}
-			if err := markProjectImagesAttached(tx, images); err != nil {
-				return err
-			}
-			projectImageDeletes, err = collectUnreferencedProjectImageUploads(tx, oldImageURLs)
+		}
+		if referencesChanged {
+			projectImageDeletes, err = markProjectImageReferencesDeleting(tx, oldReferences)
 			if err != nil {
 				return err
 			}
@@ -214,11 +239,15 @@ func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
 		if !canManageProject(actorID, actorRole, project.OwnerId) {
 			return ErrProjectForbidden
 		}
+		var projectMembers []model.ProjectMember
+		if err := tx.Where("project_id = ?", projectID).Find(&projectMembers).Error; err != nil {
+			return err
+		}
 		var projectImages []model.ProjectImage
 		if err := tx.Where("project_id = ?", projectID).Find(&projectImages).Error; err != nil {
 			return err
 		}
-		removedImageURLs := projectImageURLs(projectImages)
+		removedReferences := projectImageReferencesFromProject(&project, projectMembers, projectImages)
 		if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectMember{}).Error; err != nil {
 			return err
 		}
@@ -228,12 +257,15 @@ func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
 		if err := tx.Unscoped().Where("project_id = ?", projectID).Delete(&model.ProjectLike{}).Error; err != nil {
 			return err
 		}
-		removedUploads, err := collectUnreferencedProjectImageUploads(tx, removedImageURLs)
+		if err := tx.Delete(&project).Error; err != nil {
+			return err
+		}
+		removedUploads, err := markProjectImageReferencesDeleting(tx, removedReferences)
 		if err != nil {
 			return err
 		}
 		projectImageDeletes = removedUploads
-		return tx.Delete(&project).Error
+		return nil
 	})
 	if err != nil {
 		return nil, err

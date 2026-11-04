@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -574,6 +575,7 @@ func openProjectTestDB(t *testing.T, dialect string) *gorm.DB {
 		if dsn == "" {
 			t.Skip("TEST_POSTGRES_DSN is not configured")
 		}
+		_, dsn = prepareProjectPostgresSchema(t, dsn)
 		driver = postgres.Open(dsn)
 	default:
 		t.Fatalf("unsupported dialect %q", dialect)
@@ -610,6 +612,32 @@ func openProjectTestDB(t *testing.T, dialect string) *gorm.DB {
 		require.NoError(t, sqlDB.Close())
 	})
 	return db
+}
+
+func prepareProjectPostgresSchema(t *testing.T, dsn string) (string, string) {
+	t.Helper()
+	schemaName := fmt.Sprintf("project_test_%d_%d", os.Getpid(), time.Now().UnixNano())
+	adminDB, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	require.NoError(t, adminDB.Exec(`CREATE SCHEMA "`+schemaName+`"`).Error)
+	adminSQLDB, err := adminDB.DB()
+	require.NoError(t, err)
+	require.NoError(t, adminSQLDB.Close())
+	t.Cleanup(func() {
+		cleanupDB, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		require.NoError(t, err)
+		require.NoError(t, cleanupDB.Exec(`DROP SCHEMA IF EXISTS "`+schemaName+`" CASCADE`).Error)
+		cleanupSQLDB, err := cleanupDB.DB()
+		require.NoError(t, err)
+		require.NoError(t, cleanupSQLDB.Close())
+	})
+
+	parsed, err := url.Parse(dsn)
+	require.NoError(t, err)
+	query := parsed.Query()
+	query.Set("search_path", schemaName)
+	parsed.RawQuery = query.Encode()
+	return schemaName, parsed.String()
 }
 
 func migrateProjectTestModels(t *testing.T, db *gorm.DB) {

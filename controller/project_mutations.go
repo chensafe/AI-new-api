@@ -35,6 +35,7 @@ const (
 	ProjectMemberLinkedUserForbiddenMessage = "Project members may only link the project owner"
 	ProjectTooManyMembersMessage            = "A project can have at most 20 members"
 	ProjectImageURLRequiredMessage          = "Project image URL is required"
+	ProjectImageUnavailableMessage          = "Project image is unavailable"
 	ProjectTooManyImagesMessage             = "A project can have at most 8 images"
 	ProjectListEntryContainsCommaMessage    = "Project list entries must not contain commas"
 	ProjectForbiddenMessage                 = "You do not have permission to modify this project"
@@ -420,6 +421,8 @@ func writeProjectMutationError(c *gin.Context, err error) {
 		common.ApiErrorT(c, ProjectTooManyMembersMessage)
 	case errors.Is(err, service.ErrProjectImageURLRequired):
 		common.ApiErrorT(c, ProjectImageURLRequiredMessage)
+	case errors.Is(err, service.ErrProjectImageUnavailable):
+		common.ApiErrorT(c, ProjectImageUnavailableMessage)
 	case errors.Is(err, service.ErrProjectTooManyImages):
 		common.ApiErrorT(c, ProjectTooManyImagesMessage)
 	case errors.Is(err, service.ErrProjectListEntryContainsComma):

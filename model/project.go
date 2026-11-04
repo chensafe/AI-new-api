@@ -120,6 +120,7 @@ type ProjectImageUploadStatus string
 const (
 	ProjectImageUploadStatusPending  ProjectImageUploadStatus = "pending"
 	ProjectImageUploadStatusAttached ProjectImageUploadStatus = "attached"
+	ProjectImageUploadStatusDeleting ProjectImageUploadStatus = "deleting"
 )
 
 type ProjectImageUpload struct {

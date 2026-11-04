@@ -6,6 +6,14 @@ func CreateProjectImageUpload(upload *ProjectImageUpload) error {
 	return DB.Create(upload).Error
 }
 
+func LockProjectImageUploadByID(tx *gorm.DB, id int) *gorm.DB {
+	return lockForUpdate(tx).Where("id = ?", id)
+}
+
+func LockProjectImageUploadByFilename(tx *gorm.DB, filename string) *gorm.DB {
+	return lockForUpdate(tx).Where("filename = ?", filename)
+}
+
 func FindProjectImageUploadsByFilenames(db *gorm.DB, filenames []string) ([]ProjectImageUpload, error) {
 	if len(filenames) == 0 {
 		return []ProjectImageUpload{}, nil
