@@ -23,10 +23,12 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import i18n from '@/i18n/config'
+import zhCN from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -109,7 +111,8 @@ async function renderCreateForm() {
   return { post, router }
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await i18n.changeLanguage('en')
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
 })
@@ -123,7 +126,7 @@ describe('project form', () => {
     expect(
       (await screen.findAllByText('Select a category')).length
     ).toBeGreaterThan(0)
-    expect(screen.getByText('Title is required')).toBeVisible()
+    expect(screen.getByText('Project title is required')).toBeVisible()
 
     await userEvent.click(screen.getByRole('combobox'))
     await userEvent.click(await screen.findByRole('option', { name: 'Tools' }))
@@ -194,5 +197,16 @@ describe('project form', () => {
     ).toBeVisible()
     expect(screen.queryByRole('banner')).not.toBeInTheDocument()
     expect(screen.getByRole('main')).toBeVisible()
+  })
+
+  it('renders project validation messages in the active language', async () => {
+    i18n.addResourceBundle('zhCN', 'translation', zhCN.translation, true, true)
+    await act(() => i18n.changeLanguage('zhCN'))
+    await renderCreateForm()
+
+    await userEvent.click(await screen.findByRole('button', { name: '下一步' }))
+
+    expect(await screen.findByText('请输入项目名称')).toBeVisible()
+    expect(screen.getByText('请输入项目简介')).toBeVisible()
   })
 })

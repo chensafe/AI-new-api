@@ -39,16 +39,16 @@ function isAssetUrl(value: string): boolean {
 const optionalHttpUrl = z
   .string()
   .trim()
-  .max(1024)
+  .max(1024, 'Project URL is too long')
   .refine((value) => value === '' || isHttpUrl(value), {
-    message: 'Enter a valid HTTP or HTTPS URL',
+    message: 'Project URLs must use http or https',
   })
   .optional()
 
 const optionalAssetUrl = z
   .string()
   .trim()
-  .max(1024)
+  .max(1024, 'Project image URL is too long')
   .refine((value) => value === '' || isAssetUrl(value), {
     message: 'Enter a valid image URL',
   })
@@ -56,9 +56,21 @@ const optionalAssetUrl = z
 
 const projectMemberSchema = z.object({
   user_id: z.number().int().nonnegative().optional(),
-  name: z.string().trim().min(1, 'Name is required').max(80),
-  student_id: z.string().trim().max(64).optional(),
-  role: z.string().trim().min(1, 'Role is required').max(80),
+  name: z
+    .string()
+    .trim()
+    .min(1, 'Project member name is required')
+    .max(80, 'Project member name is too long'),
+  student_id: z
+    .string()
+    .trim()
+    .max(64, 'Project member student ID is too long')
+    .optional(),
+  role: z
+    .string()
+    .trim()
+    .min(1, 'Project member role is required')
+    .max(80, 'Project member role is too long'),
   avatar_url: optionalAssetUrl,
   profile_url: optionalHttpUrl,
   sort_order: z.number().int().nonnegative().optional(),
@@ -68,32 +80,64 @@ const projectImageSchema = z.object({
   url: z
     .string()
     .trim()
-    .min(1, 'Image URL is required')
-    .max(1024)
+    .min(1, 'Project image URL is required')
+    .max(1024, 'Project image URL is too long')
     .refine(isAssetUrl, { message: 'Enter a valid image URL' }),
   sort_order: z.number().int().nonnegative().optional(),
 })
 
 export const projectFormSchema = z.object({
   category_id: z.number().int().positive('Select a category'),
-  title: z.string().trim().min(1, 'Title is required').max(160),
-  summary: z.string().trim().min(1, 'Summary is required').max(500),
+  title: z
+    .string()
+    .trim()
+    .min(1, 'Project title is required')
+    .max(160, 'Project title is too long'),
+  summary: z
+    .string()
+    .trim()
+    .min(1, 'Project summary is required')
+    .max(500, 'Project summary is too long'),
   description: z
     .string()
     .trim()
-    .max(32 * 1024),
+    .max(32 * 1024, 'Project description is too long'),
   contribution_guide: z
     .string()
     .trim()
-    .max(32 * 1024),
+    .max(32 * 1024, 'Project description is too long'),
   cover_image_url: optionalAssetUrl,
   repository_url: optionalHttpUrl,
   demo_url: optionalHttpUrl,
   docs_url: optionalHttpUrl,
   contact_url: optionalHttpUrl,
-  tech_stack: z.array(z.string().trim().min(1).max(80)).max(40),
-  tags: z.array(z.string().trim().min(1).max(80)).max(40),
-  recruiting_roles: z.array(z.string().trim().min(1).max(80)).max(20),
+  tech_stack: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1, 'Project technology stack entries are required')
+        .max(80, 'Project technology stack is too long')
+    )
+    .max(40, 'Project technology stack is too long'),
+  tags: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1, 'Project tags entries are required')
+        .max(80, 'Project tags are too long')
+    )
+    .max(40, 'Project tags are too long'),
+  recruiting_roles: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1, 'Project recruiting role entries are required')
+        .max(80, 'Project recruiting roles are too long')
+    )
+    .max(20, 'Project recruiting roles are too long'),
   publication_status: z.enum(['draft', 'published', 'unlisted']),
   development_status: z.enum([
     'recruiting',
@@ -101,8 +145,18 @@ export const projectFormSchema = z.object({
     'maintained',
     'archived',
   ]),
-  members: z.array(projectMemberSchema).max(PROJECTS_MAX_MEMBERS),
-  images: z.array(projectImageSchema).max(PROJECTS_MAX_IMAGES),
+  members: z
+    .array(projectMemberSchema)
+    .max(
+      PROJECTS_MAX_MEMBERS,
+      `A project can have at most ${PROJECTS_MAX_MEMBERS} members`
+    ),
+  images: z
+    .array(projectImageSchema)
+    .max(
+      PROJECTS_MAX_IMAGES,
+      `A project can have at most ${PROJECTS_MAX_IMAGES} images`
+    ),
 })
 
 export type ProjectFormValues = z.infer<typeof projectFormSchema>
