@@ -162,6 +162,16 @@ export function SidebarModulesSection({
         title: t('Subscription Management'),
         description: t('Manage subscription plans and pricing.'),
       },
+      projects: {
+        title: t('Projects'),
+        description: t('Review and manage all projects.'),
+      },
+      project_categories: {
+        title: t('Project Categories'),
+        description: t(
+          'Organize projects with administrator-managed categories.'
+        ),
+      },
     },
   }
   const formDefaults = useMemo(() => config, [config])

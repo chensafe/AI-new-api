@@ -202,6 +202,34 @@ describe('audit log sidebar entry', () => {
   })
 })
 
+describe('project administration sidebar entries', () => {
+  it('shows project and category administration by default', () => {
+    const { result } = sidebarFor()
+    const adminItems =
+      result.current.find((group) => group.id === 'admin')?.items ?? []
+
+    expect(adminItems.map((item) => item.url)).toEqual(
+      expect.arrayContaining([
+        '/projects/manage',
+        '/projects/manage/categories',
+      ])
+    )
+  })
+
+  it('keeps the category entry independent from the project entry', () => {
+    const { result } = sidebarFor({
+      admin: { enabled: true, projects: false },
+    })
+    const titles =
+      result.current
+        .find((group) => group.id === 'admin')
+        ?.items.map((item) => item.title) ?? []
+
+    expect(titles).not.toContain('Projects')
+    expect(titles).toContain('Project Categories')
+  })
+})
+
 describe('model pricing badge', () => {
   function issue(modelName: string, pluginKey: string): ModelPricingIssue {
     return {

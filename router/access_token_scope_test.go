@@ -359,6 +359,23 @@ func TestProjectMutationRoutesAuthorization(t *testing.T) {
 		assert.Equal(t, true, deleteResponse["success"])
 	})
 
+	t.Run("module disabled", func(t *testing.T) {
+		withProjectRouterHeaderNav(t, `{"projects":{"enabled":false,"requireAuth":false}}`)
+		for _, request := range []struct {
+			method string
+			path   string
+			body   any
+		}{
+			{method: http.MethodGet, path: "/api/projects/mine"},
+			{method: http.MethodPost, path: "/api/projects", body: projectBody("Disabled Project")},
+			{method: http.MethodPatch, path: "/api/projects/" + strconv.Itoa(ownerProject.Id), body: projectBody("Disabled Patch")},
+			{method: http.MethodDelete, path: "/api/projects/" + strconv.Itoa(ownerProject.Id)},
+		} {
+			recorder := perform(request.method, request.path, request.body, ownerSession.AccessToken)
+			assert.Equal(t, http.StatusForbidden, recorder.Code, request.method+" "+request.path)
+		}
+	})
+
 	t.Run("admin cross-owner", func(t *testing.T) {
 		mine := perform(http.MethodGet, "/api/projects/mine", nil, adminSession.AccessToken)
 		require.Equal(t, http.StatusOK, mine.Code, mine.Body.String())

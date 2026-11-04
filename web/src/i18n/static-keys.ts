@@ -185,11 +185,14 @@ export const STATIC_I18N_KEYS = [
   'Console',
   'Model Square',
   'Rankings',
+  'Project Square',
   'Docs',
   'About',
 
   // Sidebar views (drill-in workspaces)
   'System Settings',
+  'Projects',
+  'Project Categories',
   'Back to Dashboard',
   'Auto-disable rules',
   'Channel health checks',

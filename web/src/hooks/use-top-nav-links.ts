@@ -86,6 +86,13 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
   }
 
+  // Project Square
+  const projects = modules?.projects
+  if (projects && typeof projects === 'object' && projects.enabled) {
+    const requiresAuth = projects.requireAuth && !isAuthed
+    links.push({ title: t('Project Square'), href: '/projects', requiresAuth })
+  }
+
   // Docs (supports external links)
   if (modules?.docs !== false) {
     if (docsLink) {
