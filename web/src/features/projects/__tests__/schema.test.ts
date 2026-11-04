@@ -25,6 +25,7 @@ const validProject = {
   title: 'Project',
   summary: 'Summary',
   description: 'Description',
+  contribution_guide: 'Contribution guide',
   cover_image_url: '/api/project-images/cover.png',
   repository_url: 'https://example.com/repository',
   demo_url: '',

@@ -66,6 +66,52 @@ func callProjectCategoryHandler(t *testing.T, handler gin.HandlerFunc, method, p
 	return recorder
 }
 
+func TestProjectAdminProjectsAndOverview(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectCategoryTestDB(t, "sqlite", "")
+	owner := model.User{Username: "admin-project-owner", Password: "unused", DisplayName: "Owner"}
+	require.NoError(t, db.Create(&owner).Error)
+	category := model.ProjectCategory{Name: "Admin projects", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	projects := []model.Project{
+		{OwnerId: owner.Id, CategoryId: category.Id, Title: "Published project", Summary: "S1", Description: "D1", PublicationStatus: model.ProjectPublicationStatusPublished, DevelopmentStatus: model.ProjectDevelopmentStatusRecruiting, LikeCount: 3, ViewCount: 10},
+		{OwnerId: owner.Id, CategoryId: category.Id, Title: "Draft project", Summary: "S2", Description: "D2", PublicationStatus: model.ProjectPublicationStatusDraft, DevelopmentStatus: model.ProjectDevelopmentStatusDeveloping, LikeCount: 2, ViewCount: 5},
+		{OwnerId: owner.Id, CategoryId: category.Id, Title: "Unlisted project", Summary: "S3", Description: "D3", PublicationStatus: model.ProjectPublicationStatusUnlisted, DevelopmentStatus: model.ProjectDevelopmentStatusMaintained},
+	}
+	require.NoError(t, db.Create(&projects).Error)
+
+	overviewRecorder := callProjectCategoryHandler(t, GetProjectAdminOverview, http.MethodGet, "/api/project/admin/overview", nil, 0)
+	var overviewResponse struct {
+		Success bool                       `json:"success"`
+		Data    model.ProjectAdminOverview `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(overviewRecorder.Body.Bytes(), &overviewResponse), overviewRecorder.Body.String())
+	require.True(t, overviewResponse.Success, overviewRecorder.Body.String())
+	assert.Equal(t, int64(3), overviewResponse.Data.Total)
+	assert.Equal(t, int64(1), overviewResponse.Data.Published)
+	assert.Equal(t, int64(1), overviewResponse.Data.Draft)
+	assert.Equal(t, int64(1), overviewResponse.Data.Unlisted)
+	assert.Equal(t, int64(1), overviewResponse.Data.Recruiting)
+	assert.Equal(t, int64(5), overviewResponse.Data.Likes)
+	assert.Equal(t, int64(15), overviewResponse.Data.Views)
+
+	listRecorder := callProjectCategoryHandler(t, ListAdminProjects, http.MethodGet, "/api/project/admin/projects?p=1&page_size=10&publication_status=draft", nil, 0)
+	var listResponse struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Total int                    `json:"total"`
+			Items []adminProjectResponse `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(listRecorder.Body.Bytes(), &listResponse), listRecorder.Body.String())
+	require.True(t, listResponse.Success, listRecorder.Body.String())
+	assert.Equal(t, 1, listResponse.Data.Total)
+	require.Len(t, listResponse.Data.Items, 1)
+	assert.Equal(t, "Draft project", listResponse.Data.Items[0].Title)
+	require.NotNil(t, listResponse.Data.Items[0].Owner)
+	assert.Equal(t, "Owner", listResponse.Data.Items[0].Owner.DisplayName)
+}
+
 func TestProjectCategoryCreateNormalizesName(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := useProjectCategoryTestDB(t, "sqlite", "")

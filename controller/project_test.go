@@ -165,6 +165,10 @@ func callPublicProjectHandler(t *testing.T, handler gin.HandlerFunc, projectID, 
 }
 
 func performPublicProjectHandler(handler gin.HandlerFunc, path string, projectID, userID int) *httptest.ResponseRecorder {
+	return performPublicProjectHandlerWithRole(handler, path, projectID, userID, 0)
+}
+
+func performPublicProjectHandlerWithRole(handler gin.HandlerFunc, path string, projectID, userID, role int) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
 	if projectID > 0 {
@@ -173,6 +177,7 @@ func performPublicProjectHandler(handler gin.HandlerFunc, path string, projectID
 	context.Request = httptest.NewRequest(http.MethodGet, path, nil)
 	if userID > 0 {
 		context.Set("id", userID)
+		context.Set("role", role)
 	}
 	handler(context)
 	return recorder
@@ -223,6 +228,53 @@ func TestProjectVisibilityContactRequiresAuthenticatedUser(t *testing.T) {
 	assert.Equal(t, "https://example.com/contact", authenticated["contact_url"])
 	assert.Equal(t, "Public description", authenticated["description"])
 	assertOwnerAndMemberFieldsAreSafe(t, authenticated)
+}
+
+func TestProjectDraftDetailVisibilityAndViewCounting(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := useProjectMutationTestDB(t)
+	owner := model.User{Username: "draft-owner", Password: "unused", DisplayName: "Draft Owner", AffCode: "draft-owner-aff"}
+	admin := model.User{Username: "draft-admin", Password: "unused", Role: common.RoleAdminUser, AffCode: "draft-admin-aff"}
+	outsider := model.User{Username: "draft-outsider", Password: "unused", AffCode: "draft-outsider-aff"}
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&admin).Error)
+	require.NoError(t, db.Create(&outsider).Error)
+	category := model.ProjectCategory{Name: "Draft Visibility", Enabled: true}
+	require.NoError(t, db.Create(&category).Error)
+	project := model.Project{
+		OwnerId: owner.Id, CategoryId: category.Id, Title: "Draft project",
+		Summary: "Draft summary", Description: "Draft description",
+		ContactUrl:        "https://example.com/contact",
+		PublicationStatus: model.ProjectPublicationStatusDraft,
+		DevelopmentStatus: model.ProjectDevelopmentStatusDeveloping,
+	}
+	require.NoError(t, db.Create(&project).Error)
+
+	decode := func(recorder *httptest.ResponseRecorder) map[string]any {
+		var response map[string]any
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
+		return response
+	}
+
+	anonymous := decode(performPublicProjectHandler(GetPublishedProject, "/api/projects/1", project.Id, 0))
+	assert.Equal(t, false, anonymous["success"])
+	assert.Equal(t, ProjectNotFoundMessage, anonymous["message_key"])
+	outsiderResponse := decode(performPublicProjectHandler(GetPublishedProject, "/api/projects/1", project.Id, outsider.Id))
+	assert.Equal(t, false, outsiderResponse["success"])
+
+	ownerResponse := decode(performPublicProjectHandler(GetPublishedProject, "/api/projects/1", project.Id, owner.Id))
+	require.Equal(t, true, ownerResponse["success"])
+	data, ok := ownerResponse["data"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "https://example.com/contact", data["contact_url"])
+	assert.Equal(t, float64(0), data["view_count"])
+
+	adminResponse := decode(performPublicProjectHandlerWithRole(GetPublishedProject, "/api/projects/1", project.Id, admin.Id, common.RoleAdminUser))
+	assert.Equal(t, true, adminResponse["success"])
+
+	var stored model.Project
+	require.NoError(t, db.First(&stored, project.Id).Error)
+	assert.Zero(t, stored.ViewCount)
 }
 
 func TestProjectInteractionControllerLikeStateFailureIsNonFatal(t *testing.T) {
@@ -742,6 +794,7 @@ func validProjectMutationRequestBody(categoryID int) map[string]any {
 		"title":              "Project Toolkit",
 		"summary":            "A useful project toolkit",
 		"description":        "## Overview\n\nProject details.",
+		"contribution_guide": "## Contributing\n\nOpen a pull request.",
 		"cover_image_url":    "/api/project-images/cover.png",
 		"repository_url":     "https://example.com/repository",
 		"demo_url":           "https://example.com/demo",
@@ -797,6 +850,7 @@ func TestProjectCRUDControllerCreateAndUpdate(t *testing.T) {
 	require.NotZero(t, created.Data.Id)
 	assert.Equal(t, "Project Toolkit", created.Data.Title)
 	assert.Equal(t, "Go, React", created.Data.TechStack)
+	assert.Equal(t, "## Contributing\n\nOpen a pull request.", created.Data.ContributionGuide)
 	require.Len(t, created.Data.Members, 1)
 	assert.Equal(t, "external-1", created.Data.Members[0].StudentId)
 	require.Len(t, created.Data.Images, 1)

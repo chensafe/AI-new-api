@@ -425,9 +425,8 @@ func escapeProjectLike(value string) string {
 	).Replace(value)
 }
 
-func GetPublishedProject(id int) (*Project, error) {
-	var project Project
-	err := DB.
+func projectDetailQuery(db *gorm.DB) *gorm.DB {
+	return db.
 		Preload("Owner", func(db *gorm.DB) *gorm.DB {
 			return db.Select("id", "display_name")
 		}).
@@ -437,9 +436,23 @@ func GetPublishedProject(id int) (*Project, error) {
 		}).
 		Preload("Images", func(db *gorm.DB) *gorm.DB {
 			return db.Order("sort_order ASC, id ASC")
-		}).
+		})
+}
+
+func GetPublishedProject(id int) (*Project, error) {
+	var project Project
+	err := projectDetailQuery(DB).
 		Where("publication_status = ?", ProjectPublicationStatusPublished).
 		First(&project, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &project, nil
+}
+
+func GetProjectById(id int) (*Project, error) {
+	var project Project
+	err := projectDetailQuery(DB).First(&project, id).Error
 	if err != nil {
 		return nil, err
 	}

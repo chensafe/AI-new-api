@@ -39,6 +39,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/project-categories", middleware.HeaderNavModuleAuth("projects"), controller.ListEnabledProjectCategories)
 		apiRouter.GET("/projects", middleware.HeaderNavModuleAuth("projects"), controller.ListPublishedProjects)
 		apiRouter.GET("/projects/mine", middleware.UserAuth(), middleware.HeaderNavModuleAuth("projects"), controller.ListMyProjects)
+		apiRouter.GET("/projects/mine/:id", middleware.UserAuth(), middleware.HeaderNavModuleAuth("projects"), controller.GetMyProject)
 		apiRouter.POST("/projects/images", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.HeaderNavModuleAuth("projects"), controller.UploadProjectImage)
 		apiRouter.POST("/projects", middleware.UserAuth(), middleware.HeaderNavModuleAuth("projects"), controller.CreateProject)
 		apiRouter.POST("/projects/:id/like", middleware.UserAuth(), middleware.HeaderNavModuleAuth("projects"), controller.LikeProject)
@@ -335,6 +336,8 @@ func SetApiRouter(router *gin.Engine) {
 		projectAdminRoute := apiRouter.Group("/project/admin")
 		projectAdminRoute.Use(middleware.AdminAuth())
 		{
+			projectAdminRoute.GET("/overview", controller.GetProjectAdminOverview)
+			projectAdminRoute.GET("/projects", controller.ListAdminProjects)
 			projectAdminRoute.GET("/categories", controller.GetProjectCategories)
 			projectAdminRoute.POST("/categories", controller.CreateProjectCategory)
 			projectAdminRoute.PUT("/categories/:id", controller.UpdateProjectCategory)

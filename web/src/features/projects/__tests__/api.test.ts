@@ -105,6 +105,7 @@ describe('project API', () => {
       title: 'Project',
       summary: 'Summary',
       description: 'Description',
+      contribution_guide: 'Contribution guide',
       tech_stack: ['Go'],
       tags: ['tools'],
       recruiting_roles: [],
@@ -153,6 +154,7 @@ describe('project query keys and invalidation', () => {
       { search: 'agent' },
     ])
     expect(projectKeys.detail(7)).toEqual(['projects', 'detail', 7])
+    expect(projectKeys.mineDetail(7)).toEqual(['projects', 'mine', 'detail', 7])
     expect(projectKeys.mine({ p: 2 })).toEqual(['projects', 'mine', { p: 2 }])
   })
 

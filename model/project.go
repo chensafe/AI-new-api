@@ -57,6 +57,7 @@ type Project struct {
 	Title             string                   `json:"title" gorm:"size:160;not null"`
 	Summary           string                   `json:"summary" gorm:"size:500;not null"`
 	Description       string                   `json:"description" gorm:"type:text;not null"`
+	ContributionGuide string                   `json:"contribution_guide,omitempty" gorm:"type:text"`
 	CoverImageUrl     string                   `json:"cover_image_url,omitempty" gorm:"size:1024"`
 	RepositoryUrl     string                   `json:"repository_url,omitempty" gorm:"size:1024"`
 	DemoUrl           string                   `json:"demo_url,omitempty" gorm:"size:1024"`

@@ -20,11 +20,13 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
 import {
   getProjectAdminCategories,
+  getProjectAdminOverview,
+  getProjectAdminProjects,
   getProjectCategories,
   getProjects,
 } from '../api'
 import { projectKeys } from '../lib/query-keys'
-import type { ProjectListQuery } from '../types'
+import type { ProjectAdminListQuery, ProjectListQuery } from '../types'
 
 export function useProjectsQuery(query: ProjectListQuery = {}) {
   return useQuery({
@@ -41,6 +43,28 @@ export function useProjectCategoriesQuery(enabled = true) {
     queryFn: getProjectCategories,
     enabled,
     staleTime: 5 * 60 * 1000,
+  })
+}
+
+export function useProjectAdminProjectsQuery(
+  query: ProjectAdminListQuery = {},
+  enabled = true
+) {
+  return useQuery({
+    queryKey: projectKeys.adminProjectList(query),
+    queryFn: () => getProjectAdminProjects(query),
+    enabled,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  })
+}
+
+export function useProjectAdminOverviewQuery(enabled = true) {
+  return useQuery({
+    queryKey: projectKeys.adminOverview,
+    queryFn: getProjectAdminOverview,
+    enabled,
+    staleTime: 30_000,
   })
 }
 

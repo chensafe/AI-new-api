@@ -18,16 +18,25 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { QueryClient } from '@tanstack/react-query'
 
-import type { ProjectListQuery, ProjectMineQuery } from '../types'
+import type {
+  ProjectAdminListQuery,
+  ProjectListQuery,
+  ProjectMineQuery,
+} from '../types'
 
 export const projectKeys = {
   all: ['projects'] as const,
   list: (query: ProjectListQuery = {}) => ['projects', 'list', query] as const,
   detail: (projectId: number) => ['projects', 'detail', projectId] as const,
   mine: (query: ProjectMineQuery = {}) => ['projects', 'mine', query] as const,
+  mineDetail: (projectId: number) =>
+    ['projects', 'mine', 'detail', projectId] as const,
   categories: ['project-categories'] as const,
   adminCategories: ['project-admin-categories'] as const,
   adminProjects: ['project-admin-projects'] as const,
+  adminProjectList: (query: ProjectAdminListQuery = {}) =>
+    ['project-admin-projects', 'list', query] as const,
+  adminOverview: ['project-admin-projects', 'overview'] as const,
 }
 
 export function invalidateProjectQueries(

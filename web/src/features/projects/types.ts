@@ -81,6 +81,7 @@ export type ProjectList = {
 
 export type ProjectDetail = ProjectList & {
   description: string
+  contribution_guide?: string
   repository_url?: string
   demo_url?: string
   docs_url?: string
@@ -101,6 +102,38 @@ export type OwnedProject = Omit<ProjectDetail, 'liked_by_me' | 'members'> & {
   owner_id: number
   category_id: number
   members?: OwnedProjectMember[]
+}
+
+export type ProjectAdminList = {
+  id: number
+  title: string
+  summary: string
+  publication_status: ProjectPublicationStatus
+  development_status: ProjectDevelopmentStatus
+  like_count: number
+  view_count: number
+  updated_at: number
+  owner?: ProjectOwner
+  category?: ProjectCategory
+}
+
+export type ProjectAdminOverview = {
+  total: number
+  published: number
+  draft: number
+  unlisted: number
+  recruiting: number
+  likes: number
+  views: number
+}
+
+export type ProjectAdminListQuery = {
+  search?: string
+  category_id?: number
+  publication_status?: ProjectPublicationStatus
+  development_status?: ProjectDevelopmentStatus
+  p?: number
+  page_size?: number
 }
 
 export type ProjectPage<T> = {
@@ -146,6 +179,7 @@ export type ProjectMutationRequest = {
   title: string
   summary: string
   description: string
+  contribution_guide: string
   cover_image_url?: string
   repository_url?: string
   demo_url?: string

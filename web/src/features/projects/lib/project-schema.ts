@@ -82,6 +82,10 @@ export const projectFormSchema = z.object({
     .string()
     .trim()
     .max(32 * 1024),
+  contribution_guide: z
+    .string()
+    .trim()
+    .max(32 * 1024),
   cover_image_url: optionalAssetUrl,
   repository_url: optionalHttpUrl,
   demo_url: optionalHttpUrl,
@@ -119,6 +123,7 @@ export function projectMutationFromForm(
     title: values.title,
     summary: values.summary,
     description: values.description,
+    contribution_guide: values.contribution_guide,
     cover_image_url: values.cover_image_url?.trim() || undefined,
     repository_url: values.repository_url?.trim() || undefined,
     demo_url: values.demo_url?.trim() || undefined,

@@ -22,6 +22,9 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import type {
   OwnedProject,
   ProjectAdminCategory,
+  ProjectAdminList,
+  ProjectAdminListQuery,
+  ProjectAdminOverview,
   ProjectCategory,
   ProjectCategoryMutationRequest,
   ProjectDetail,
@@ -94,6 +97,13 @@ export async function getProjectCategories(): Promise<ProjectCategory[]> {
   return requireServerSuccess(response.data).data ?? []
 }
 
+export async function getMyProject(projectId: number): Promise<OwnedProject> {
+  const response = await api.get<ApiResponse<OwnedProject>>(
+    `/api/projects/mine/${projectId}`
+  )
+  return requireServerSuccess(response.data).data as OwnedProject
+}
+
 export async function getMyProjects(
   query: ProjectMineQuery = {}
 ): Promise<ProjectPage<OwnedProject>> {
@@ -160,6 +170,37 @@ export async function uploadProjectImage(
     form
   )
   return requireServerSuccess(response.data).data as ProjectImageUploadResult
+}
+
+export async function getProjectAdminProjects(
+  query: ProjectAdminListQuery = {}
+): Promise<ProjectPage<ProjectAdminList>> {
+  const params: Record<string, string | number> = {}
+  if (query.search?.trim()) params.search = query.search.trim()
+  if (query.category_id && query.category_id > 0) {
+    params.category_id = query.category_id
+  }
+  if (query.publication_status) {
+    params.publication_status = query.publication_status
+  }
+  if (query.development_status) {
+    params.development_status = query.development_status
+  }
+  if (query.p) params.p = query.p
+  if (query.page_size) params.page_size = query.page_size
+  const response = await api.get<ApiResponse<ProjectPage<ProjectAdminList>>>(
+    '/api/project/admin/projects',
+    { params }
+  )
+  return requireServerSuccess(response.data)
+    .data as ProjectPage<ProjectAdminList>
+}
+
+export async function getProjectAdminOverview(): Promise<ProjectAdminOverview> {
+  const response = await api.get<ApiResponse<ProjectAdminOverview>>(
+    '/api/project/admin/overview'
+  )
+  return requireServerSuccess(response.data).data as ProjectAdminOverview
 }
 
 export async function getProjectAdminCategories(): Promise<

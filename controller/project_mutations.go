@@ -61,6 +61,7 @@ type projectMutationRequest struct {
 	Title             *string                         `json:"title"`
 	Summary           *string                         `json:"summary"`
 	Description       *string                         `json:"description"`
+	ContributionGuide *string                         `json:"contribution_guide"`
 	CoverImageUrl     *string                         `json:"cover_image_url"`
 	RepositoryUrl     *string                         `json:"repository_url"`
 	DemoUrl           *string                         `json:"demo_url"`
@@ -99,6 +100,7 @@ type ownedProjectResponse struct {
 	Title             string                         `json:"title"`
 	Summary           string                         `json:"summary"`
 	Description       string                         `json:"description"`
+	ContributionGuide string                         `json:"contribution_guide,omitempty"`
 	CoverImageUrl     string                         `json:"cover_image_url,omitempty"`
 	RepositoryUrl     string                         `json:"repository_url,omitempty"`
 	DemoUrl           string                         `json:"demo_url,omitempty"`
@@ -133,6 +135,19 @@ func ListMyProjects(c *gin.Context) {
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
+}
+
+func GetMyProject(c *gin.Context) {
+	projectID, ok := parseProjectMutationID(c)
+	if !ok {
+		return
+	}
+	project, err := service.GetManagedProject(projectID, c.GetInt("id"), c.GetInt("role"))
+	if err != nil {
+		writeProjectMutationError(c, err)
+		return
+	}
+	common.ApiSuccess(c, toOwnedProjectResponse(project))
 }
 
 func CreateProject(c *gin.Context) {
@@ -220,6 +235,9 @@ func projectMutationInputFromRequest(request projectMutationRequest) service.Pro
 	if request.Description != nil {
 		input.Description = *request.Description
 	}
+	if request.ContributionGuide != nil {
+		input.ContributionGuide = *request.ContributionGuide
+	}
 	if request.CoverImageUrl != nil {
 		input.CoverImageUrl = *request.CoverImageUrl
 	}
@@ -265,6 +283,7 @@ func projectUpdateInputFromRequest(request projectMutationRequest) service.Proje
 		Title:             request.Title,
 		Summary:           request.Summary,
 		Description:       request.Description,
+		ContributionGuide: request.ContributionGuide,
 		CoverImageUrl:     request.CoverImageUrl,
 		RepositoryUrl:     request.RepositoryUrl,
 		DemoUrl:           request.DemoUrl,
@@ -322,6 +341,7 @@ func toOwnedProjectResponse(project *model.Project) ownedProjectResponse {
 		Title:             project.Title,
 		Summary:           project.Summary,
 		Description:       project.Description,
+		ContributionGuide: project.ContributionGuide,
 		CoverImageUrl:     project.CoverImageUrl,
 		RepositoryUrl:     project.RepositoryUrl,
 		DemoUrl:           project.DemoUrl,

@@ -68,6 +68,7 @@ type ProjectMutationInput struct {
 	Title             string
 	Summary           string
 	Description       string
+	ContributionGuide string
 	CoverImageUrl     string
 	RepositoryUrl     string
 	DemoUrl           string
@@ -87,6 +88,7 @@ type ProjectUpdateInput struct {
 	Title             *string
 	Summary           *string
 	Description       *string
+	ContributionGuide *string
 	CoverImageUrl     *string
 	RepositoryUrl     *string
 	DemoUrl           *string
@@ -274,6 +276,17 @@ func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
 	return &project, nil
 }
 
+func GetManagedProject(projectID, actorID, actorRole int) (*model.Project, error) {
+	project, err := model.GetProjectById(projectID)
+	if err != nil {
+		return nil, err
+	}
+	if !canManageProject(actorID, actorRole, project.OwnerId) {
+		return nil, ErrProjectForbidden
+	}
+	return project, nil
+}
+
 func ListOwnedProjects(ownerID, page, pageSize int) ([]model.Project, int64, error) {
 	if page < 1 {
 		page = 1
@@ -316,6 +329,7 @@ func normalizeProjectMutationInput(tx *gorm.DB, input *ProjectMutationInput, exi
 	input.Title = strings.TrimSpace(input.Title)
 	input.Summary = strings.TrimSpace(input.Summary)
 	input.Description = strings.TrimSpace(input.Description)
+	input.ContributionGuide = strings.TrimSpace(input.ContributionGuide)
 	input.CoverImageUrl = strings.TrimSpace(input.CoverImageUrl)
 	input.RepositoryUrl = strings.TrimSpace(input.RepositoryUrl)
 	input.DemoUrl = strings.TrimSpace(input.DemoUrl)
@@ -615,6 +629,7 @@ func projectMutationInputFromModel(project *model.Project) ProjectMutationInput 
 		Title:             project.Title,
 		Summary:           project.Summary,
 		Description:       project.Description,
+		ContributionGuide: project.ContributionGuide,
 		CoverImageUrl:     project.CoverImageUrl,
 		RepositoryUrl:     project.RepositoryUrl,
 		DemoUrl:           project.DemoUrl,
@@ -640,6 +655,9 @@ func applyProjectUpdateInput(input *ProjectMutationInput, patch ProjectUpdateInp
 	}
 	if patch.Description != nil {
 		input.Description = *patch.Description
+	}
+	if patch.ContributionGuide != nil {
+		input.ContributionGuide = *patch.ContributionGuide
 	}
 	if patch.CoverImageUrl != nil {
 		input.CoverImageUrl = *patch.CoverImageUrl
@@ -684,6 +702,7 @@ func applyProjectMutation(project *model.Project, input ProjectMutationInput) {
 	project.Title = input.Title
 	project.Summary = input.Summary
 	project.Description = input.Description
+	project.ContributionGuide = input.ContributionGuide
 	project.CoverImageUrl = input.CoverImageUrl
 	project.RepositoryUrl = input.RepositoryUrl
 	project.DemoUrl = input.DemoUrl

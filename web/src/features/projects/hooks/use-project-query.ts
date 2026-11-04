@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 
-import { getProject, getMyProjects } from '../api'
+import { getMyProject, getProject, getMyProjects } from '../api'
 import { projectKeys } from '../lib/query-keys'
 import type { ProjectMineQuery } from '../types'
 
@@ -28,6 +28,15 @@ export function useProjectQuery(projectId?: number | null, enabled = true) {
     queryFn: () => getProject(projectId as number),
     enabled: enabled && Boolean(projectId && projectId > 0),
     staleTime: 30_000,
+  })
+}
+
+export function useMyProjectQuery(projectId?: number | null, enabled = true) {
+  return useQuery({
+    queryKey: projectKeys.mineDetail(projectId ?? 0),
+    queryFn: () => getMyProject(projectId as number),
+    enabled: enabled && Boolean(projectId && projectId > 0),
+    staleTime: 0,
   })
 }
 

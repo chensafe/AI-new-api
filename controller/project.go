@@ -75,6 +75,7 @@ type publicProjectDetail struct {
 	Title             string                         `json:"title"`
 	Summary           string                         `json:"summary"`
 	Description       string                         `json:"description"`
+	ContributionGuide string                         `json:"contribution_guide,omitempty"`
 	CoverImageUrl     string                         `json:"cover_image_url,omitempty"`
 	RepositoryUrl     string                         `json:"repository_url,omitempty"`
 	DemoUrl           string                         `json:"demo_url,omitempty"`
@@ -137,7 +138,7 @@ func GetPublishedProject(c *gin.Context) {
 		common.ApiErrorT(c, ProjectInvalidIDMessage)
 		return
 	}
-	project, err := model.GetPublishedProject(id)
+	project, err := model.GetProjectById(id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			common.ApiErrorT(c, ProjectNotFoundMessage)
@@ -146,8 +147,14 @@ func GetPublishedProject(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	userID := c.GetInt("id")
+	if project.PublicationStatus != model.ProjectPublicationStatusPublished &&
+		userID != project.OwnerId && c.GetInt("role") < common.RoleAdminUser {
+		common.ApiErrorT(c, ProjectNotFoundMessage)
+		return
+	}
 	var likedByMe *bool
-	if userID := c.GetInt("id"); userID > 0 {
+	if userID > 0 {
 		liked, err := projectLikedByUser(project.Id, userID)
 		if err != nil {
 			common.SysError(common.LogText(
@@ -159,17 +166,19 @@ func GetPublishedProject(c *gin.Context) {
 			likedByMe = &liked
 		}
 	}
-	view, err := recordProjectView(project.Id, projectViewerKey(c))
-	if err != nil {
-		common.SysError(common.LogText(
-			"failed to record project view project_id=%d error=%q",
-			project.Id,
-			err.Error(),
-		))
-	} else {
-		project.ViewCount = view.ViewCount
+	if project.PublicationStatus == model.ProjectPublicationStatusPublished {
+		view, err := recordProjectView(project.Id, projectViewerKey(c))
+		if err != nil {
+			common.SysError(common.LogText(
+				"failed to record project view project_id=%d error=%q",
+				project.Id,
+				err.Error(),
+			))
+		} else {
+			project.ViewCount = view.ViewCount
+		}
 	}
-	common.ApiSuccess(c, toPublicProjectDetail(project, c.GetInt("id") > 0, likedByMe))
+	common.ApiSuccess(c, toPublicProjectDetail(project, userID > 0, likedByMe))
 }
 
 func ListEnabledProjectCategories(c *gin.Context) {
@@ -224,6 +233,7 @@ func toPublicProjectDetail(project *model.Project, includeContact bool, likedByM
 		Title:             project.Title,
 		Summary:           project.Summary,
 		Description:       project.Description,
+		ContributionGuide: project.ContributionGuide,
 		CoverImageUrl:     project.CoverImageUrl,
 		RepositoryUrl:     project.RepositoryUrl,
 		DemoUrl:           project.DemoUrl,

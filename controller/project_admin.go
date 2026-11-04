@@ -29,6 +29,75 @@ type projectCategoryRequest struct {
 	Enabled     *bool  `json:"enabled"`
 }
 
+type adminProjectResponse struct {
+	Id                int                            `json:"id"`
+	Title             string                         `json:"title"`
+	Summary           string                         `json:"summary"`
+	PublicationStatus model.ProjectPublicationStatus `json:"publication_status"`
+	DevelopmentStatus model.ProjectDevelopmentStatus `json:"development_status"`
+	LikeCount         int64                          `json:"like_count"`
+	ViewCount         int64                          `json:"view_count"`
+	UpdatedAt         int64                          `json:"updated_at"`
+	Owner             *publicProjectOwner            `json:"owner,omitempty"`
+	Category          *publicProjectCategory         `json:"category,omitempty"`
+}
+
+func ListAdminProjects(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+	categoryID := 0
+	if rawCategoryID, exists := c.GetQuery("category_id"); exists {
+		parsed, err := strconv.Atoi(strings.TrimSpace(rawCategoryID))
+		if err != nil || parsed <= 0 {
+			common.ApiErrorT(c, ProjectInvalidCategoryIDMessage)
+			return
+		}
+		categoryID = parsed
+	}
+	projects, total, err := model.ListAdminProjects(model.ProjectAdminListOptions{
+		Search:            c.Query("search"),
+		CategoryId:        categoryID,
+		PublicationStatus: model.ProjectPublicationStatus(c.Query("publication_status")),
+		DevelopmentStatus: model.ProjectDevelopmentStatus(c.Query("development_status")),
+		Page:              pageInfo.Page,
+		PageSize:          pageInfo.PageSize,
+	})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	items := make([]adminProjectResponse, 0, len(projects))
+	for i := range projects {
+		project := &projects[i]
+		item := adminProjectResponse{
+			Id: project.Id, Title: project.Title, Summary: project.Summary,
+			PublicationStatus: project.PublicationStatus,
+			DevelopmentStatus: project.DevelopmentStatus,
+			LikeCount:         project.LikeCount, ViewCount: project.ViewCount,
+			UpdatedAt: project.UpdatedAt,
+		}
+		if project.Owner.Id > 0 {
+			item.Owner = &publicProjectOwner{Id: project.Owner.Id, DisplayName: project.Owner.DisplayName}
+		}
+		if project.Category.Id > 0 {
+			category := toPublicProjectCategory(project.Category)
+			item.Category = &category
+		}
+		items = append(items, item)
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(items)
+	common.ApiSuccess(c, pageInfo)
+}
+
+func GetProjectAdminOverview(c *gin.Context) {
+	overview, err := model.GetProjectAdminOverview()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, overview)
+}
+
 func GetProjectCategories(c *gin.Context) {
 	categories, err := model.ListProjectCategories()
 	if err != nil {
