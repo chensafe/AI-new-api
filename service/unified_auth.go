@@ -34,7 +34,7 @@ import (
 // 平台 token 只用于服务端换取学生身份（姓名、平台数据库 ID），不保存、不下发。
 var (
 	UnifiedAuthBaseURL     = common.GetEnvOrDefaultString("UNIFIED_AUTH_BASE_URL", "http://10.0.48.168:7001")
-	UnifiedAuthRegisterURL = common.GetEnvOrDefaultString("UNIFIED_AUTH_REGISTER_URL", "https://10257qh6684dd.vicp.fun/login")
+	UnifiedAuthRegisterURL = common.GetEnvOrDefaultString("UNIFIED_AUTH_REGISTER_URL", "https://1231ye546ts77.vicp.fun/#/login/desktop")
 
 	unifiedAuthClient = &http.Client{Timeout: 10 * time.Second}
 )

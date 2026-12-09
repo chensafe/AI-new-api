@@ -31,6 +31,9 @@ export const projectKeys = {
   mine: (query: ProjectMineQuery = {}) => ['projects', 'mine', query] as const,
   mineDetail: (projectId: number) =>
     ['projects', 'mine', 'detail', projectId] as const,
+  invitationRoot: ['projects', 'invitations'] as const,
+  invitations: (userId?: number) =>
+    [...projectKeys.invitationRoot, userId ?? 0] as const,
   categories: ['project-categories'] as const,
   adminCategories: ['project-admin-categories'] as const,
   adminProjects: ['project-admin-projects'] as const,

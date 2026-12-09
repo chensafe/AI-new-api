@@ -37,6 +37,13 @@ const (
 	ProjectDevelopmentStatusArchived   ProjectDevelopmentStatus = "archived"
 )
 
+type ProjectMemberStatus string
+
+const (
+	ProjectMemberStatusPending  ProjectMemberStatus = "pending"
+	ProjectMemberStatusAccepted ProjectMemberStatus = "accepted"
+)
+
 type ProjectCategory struct {
 	Id          int            `json:"id"`
 	Name        string         `json:"name" gorm:"size:80;not null"`
@@ -91,19 +98,35 @@ func LockProjectCategoryForUpdate(tx *gorm.DB) *gorm.DB {
 	return lockForUpdate(tx)
 }
 
+func LockProjectMemberForUpdate(tx *gorm.DB) *gorm.DB {
+	return lockForUpdate(tx)
+}
+
 type ProjectMember struct {
-	Id         int            `json:"id"`
-	ProjectId  int            `json:"project_id" gorm:"not null;index:idx_project_members_project_id"`
-	UserId     int            `json:"user_id,omitempty" gorm:"index:idx_project_members_user_id"`
-	Name       string         `json:"name" gorm:"size:80;not null"`
-	StudentId  string         `json:"student_id,omitempty" gorm:"size:64"`
-	Role       string         `json:"role" gorm:"size:80;not null"`
-	AvatarUrl  string         `json:"avatar_url,omitempty" gorm:"size:1024"`
-	ProfileUrl string         `json:"profile_url,omitempty" gorm:"size:1024"`
-	SortOrder  int            `json:"sort_order" gorm:"not null;default:0"`
-	CreatedAt  int64          `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt  int64          `json:"updated_at" gorm:"autoUpdateTime"`
-	DeletedAt  gorm.DeletedAt `json:"-" gorm:"index"`
+	Id         int                 `json:"id"`
+	ProjectId  int                 `json:"project_id" gorm:"not null;index:idx_project_members_project_id"`
+	UserId     int                 `json:"user_id,omitempty" gorm:"index:idx_project_members_user_id"`
+	Status     ProjectMemberStatus `json:"status,omitempty" gorm:"size:16;index:idx_project_members_status"`
+	Name       string              `json:"name" gorm:"size:80;not null"`
+	StudentId  string              `json:"student_id,omitempty" gorm:"size:64"`
+	Role       string              `json:"role" gorm:"size:80;not null"`
+	AvatarUrl  string              `json:"avatar_url,omitempty" gorm:"size:1024"`
+	ProfileUrl string              `json:"profile_url,omitempty" gorm:"size:1024"`
+	SortOrder  int                 `json:"sort_order" gorm:"not null;default:0"`
+	CreatedAt  int64               `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt  int64               `json:"updated_at" gorm:"autoUpdateTime"`
+	DeletedAt  gorm.DeletedAt      `json:"-" gorm:"index"`
+}
+
+type ProjectInvitation struct {
+	Id             int    `json:"id"`
+	ProjectId      int    `json:"project_id"`
+	ProjectTitle   string `json:"project_title"`
+	ProjectSummary string `json:"project_summary"`
+	OwnerId        int    `json:"owner_id"`
+	OwnerName      string `json:"owner_name"`
+	Role           string `json:"role"`
+	CreatedAt      int64  `json:"created_at"`
 }
 
 type ProjectImage struct {

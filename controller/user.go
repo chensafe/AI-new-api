@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -220,6 +221,13 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 
 func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBundle) {
 	c.Set("login_method", bundle.Session.LoginMethod)
+	if bundle.Session.LoginMethod == "unified_student" && user.Role == common.RoleCommonUser {
+		if quota, granted, err := model.GrantMissedMonthlyQuota(user.Id, time.Now()); err != nil {
+			common.SysError(common.LogText("failed to catch up monthly quota for user %d: %s", user.Id, err.Error()))
+		} else if granted {
+			user.Quota = quota
+		}
+	}
 	model.UpdateUserLastLoginAt(user.Id)
 	service.WriteRefreshCookie(c, bundle.RefreshToken)
 	setAuthNoStore(c)
@@ -242,7 +250,7 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "New user registration has been disabled by administrator")
 		return
 	}
-	if !common.PasswordRegisterEnabled {
+	if !common.PasswordRegisterEnabled || service.UnifiedAuthBaseURL != "" {
 		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
 		return
 	}

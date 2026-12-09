@@ -29,6 +29,7 @@ import type {
   ProjectCategoryMutationRequest,
   ProjectDetail,
   ProjectImageUploadResult,
+  ProjectInvitation,
   ProjectLikeResult,
   ProjectList,
   ProjectListQuery,
@@ -112,6 +113,31 @@ export async function getMyProjects(
     { params: pageQueryParams(query) }
   )
   return requireServerSuccess(response.data).data as ProjectPage<OwnedProject>
+}
+
+export async function getProjectInvitations(): Promise<ProjectInvitation[]> {
+  const response = await api.get<ApiResponse<ProjectInvitation[]>>(
+    '/api/projects/invitations'
+  )
+  return requireServerSuccess(response.data).data ?? []
+}
+
+export async function acceptProjectInvitation(
+  invitationId: number
+): Promise<void> {
+  const response = await api.post<ApiResponse<null>>(
+    `/api/projects/invitations/${invitationId}/accept`
+  )
+  requireServerSuccess(response.data)
+}
+
+export async function declineProjectInvitation(
+  invitationId: number
+): Promise<void> {
+  const response = await api.delete<ApiResponse<null>>(
+    `/api/projects/invitations/${invitationId}`
+  )
+  requireServerSuccess(response.data)
 }
 
 export async function createProject(

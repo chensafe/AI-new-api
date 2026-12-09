@@ -310,6 +310,9 @@ func TestProjectMutationRoutesAuthorization(t *testing.T) {
 			body   any
 		}{
 			{method: http.MethodGet, path: "/api/projects/mine"},
+			{method: http.MethodGet, path: "/api/projects/invitations"},
+			{method: http.MethodPost, path: "/api/projects/invitations/1/accept"},
+			{method: http.MethodDelete, path: "/api/projects/invitations/1"},
 			{method: http.MethodPost, path: "/api/projects", body: projectBody("Anonymous Project")},
 			{method: http.MethodPatch, path: "/api/projects/" + strconv.Itoa(ownerProject.Id), body: projectBody("Anonymous Patch")},
 			{method: http.MethodDelete, path: "/api/projects/" + strconv.Itoa(ownerProject.Id)},
@@ -367,6 +370,9 @@ func TestProjectMutationRoutesAuthorization(t *testing.T) {
 			body   any
 		}{
 			{method: http.MethodGet, path: "/api/projects/mine"},
+			{method: http.MethodGet, path: "/api/projects/invitations"},
+			{method: http.MethodPost, path: "/api/projects/invitations/1/accept"},
+			{method: http.MethodDelete, path: "/api/projects/invitations/1"},
 			{method: http.MethodPost, path: "/api/projects", body: projectBody("Disabled Project")},
 			{method: http.MethodPatch, path: "/api/projects/" + strconv.Itoa(ownerProject.Id), body: projectBody("Disabled Patch")},
 			{method: http.MethodDelete, path: "/api/projects/" + strconv.Itoa(ownerProject.Id)},

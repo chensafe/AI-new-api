@@ -56,6 +56,8 @@ export type ProjectMember = ProjectListMember & {
   profile_url?: string
 }
 
+export type ProjectMemberStatus = 'pending' | 'accepted'
+
 export type ProjectImage = {
   id: number
   url: string
@@ -96,6 +98,7 @@ export type ProjectDetail = ProjectList & {
 export type OwnedProjectMember = ProjectMember & {
   user_id?: number
   student_id?: string
+  status: ProjectMemberStatus
 }
 
 export type OwnedProject = Omit<ProjectDetail, 'liked_by_me' | 'members'> & {
@@ -210,4 +213,15 @@ export type ProjectLikeResult = {
 
 export type ProjectImageUploadResult = {
   url: string
+}
+
+export type ProjectInvitation = {
+  id: number
+  project_id: number
+  project_title: string
+  project_summary: string
+  owner_id: number
+  owner_name: string
+  role: string
+  created_at: number
 }

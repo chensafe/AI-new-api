@@ -2,12 +2,14 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -41,11 +43,14 @@ var (
 	ErrProjectMemberStudentTooLong      = errors.New("project member student id is too long")
 	ErrProjectMemberUserNotFound        = errors.New("project member user not found")
 	ErrProjectMemberLinkedUserForbidden = errors.New("project members may only link the project owner")
+	ErrProjectMemberStudentIdAmbiguous  = errors.New("project member student id matches multiple users")
 	ErrProjectTooManyMembers            = errors.New("project has too many members")
 	ErrProjectImageURLRequired          = errors.New("project image url is required")
 	ErrProjectTooManyImages             = errors.New("project has too many images")
 	ErrProjectListEntryContainsComma    = errors.New("project list entry contains a comma")
 	ErrProjectForbidden                 = errors.New("project operation forbidden")
+	ErrProjectInvitationNotFound        = errors.New("project invitation not found")
+	ErrProjectInvitationNotPending      = errors.New("project invitation is not pending")
 )
 
 type ProjectMemberInput struct {
@@ -109,7 +114,7 @@ func CreateProject(ownerID int, input ProjectMutationInput) (*model.Project, err
 		if err := normalizeProjectMutationInput(tx, &input, nil); err != nil {
 			return err
 		}
-		members, err := buildProjectMembers(tx, ownerID, input.Members)
+		members, err := buildProjectMembers(tx, ownerID, input.Members, nil)
 		if err != nil {
 			return err
 		}
@@ -136,12 +141,14 @@ func CreateProject(ownerID int, input ProjectMutationInput) (*model.Project, err
 	if err != nil {
 		return nil, err
 	}
+	notifyProjectMemberInvitations(&project, nil)
 	return &project, nil
 }
 
 func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) (*model.Project, error) {
 	var project model.Project
 	var projectImageDeletes []model.ProjectImageUpload
+	previousPendingUserIDs := make(map[int]struct{})
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.LockProjectForUpdate(tx).First(&project, projectID).Error; err != nil {
 			return err
@@ -152,6 +159,11 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 		var currentMembers []model.ProjectMember
 		if err := tx.Where("project_id = ?", project.Id).Find(&currentMembers).Error; err != nil {
 			return err
+		}
+		for _, member := range currentMembers {
+			if member.Status == model.ProjectMemberStatusPending && member.UserId > 0 {
+				previousPendingUserIDs[member.UserId] = struct{}{}
+			}
 		}
 		var currentImages []model.ProjectImage
 		if err := tx.Where("project_id = ?", project.Id).Find(&currentImages).Error; err != nil {
@@ -173,7 +185,12 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 		var members []model.ProjectMember
 		var err error
 		if patch.Members != nil {
-			members, err = buildProjectMembers(tx, project.OwnerId, *patch.Members)
+			members, err = buildProjectMembers(
+				tx,
+				project.OwnerId,
+				*patch.Members,
+				currentMembers,
+			)
 			if err != nil {
 				return err
 			}
@@ -227,6 +244,7 @@ func UpdateProject(projectID, actorID, actorRole int, patch ProjectUpdateInput) 
 	if err != nil {
 		return nil, err
 	}
+	notifyProjectMemberInvitations(&project, previousPendingUserIDs)
 	deleteProjectImageUploads(projectImageDeletes)
 	return &project, nil
 }
@@ -277,7 +295,7 @@ func DeleteProject(projectID, actorID, actorRole int) (*model.Project, error) {
 }
 
 func GetManagedProject(projectID, actorID, actorRole int) (*model.Project, error) {
-	project, err := model.GetProjectById(projectID)
+	project, err := model.GetProjectByIdIncludingPending(projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +341,112 @@ func ListOwnedProjects(ownerID, page, pageSize int) ([]model.Project, int64, err
 		return nil, 0, err
 	}
 	return projects, total, nil
+}
+
+func ListProjectInvitations(userID int) ([]model.ProjectInvitation, error) {
+	invitations := make([]model.ProjectInvitation, 0)
+	memberTable := model.DB.NamingStrategy.TableName("ProjectMember")
+	projectTable := model.DB.NamingStrategy.TableName("Project")
+	userTable := model.DB.NamingStrategy.TableName("User")
+	err := model.DB.
+		Table(memberTable+" AS invitation_members").
+		Select(
+			"invitation_members.id, invitation_members.project_id, "+
+				"projects.title AS project_title, projects.summary AS project_summary, "+
+				"projects.owner_id, COALESCE(NULLIF(users.display_name, ''), users.username) AS owner_name, "+
+				"invitation_members.role, invitation_members.created_at",
+		).
+		Joins(
+			"JOIN "+projectTable+" AS projects ON projects.id = invitation_members.project_id "+
+				"AND projects.deleted_at IS NULL",
+		).
+		Joins("JOIN "+userTable+" AS users ON users.id = projects.owner_id").
+		Where(
+			"invitation_members.user_id = ? AND invitation_members.status = ? "+
+				"AND invitation_members.deleted_at IS NULL",
+			userID,
+			model.ProjectMemberStatusPending,
+		).
+		Order("invitation_members.created_at DESC, invitation_members.id DESC").
+		Scan(&invitations).Error
+	if err != nil {
+		return nil, err
+	}
+	return invitations, nil
+}
+
+func AcceptProjectInvitation(invitationID, userID int) error {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		var member model.ProjectMember
+		err := tx.
+			Where("id = ? AND user_id = ?", invitationID, userID).
+			First(&member).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProjectInvitationNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var project model.Project
+		if err := model.LockProjectForUpdate(tx).
+			Select("id").
+			First(&project, member.ProjectId).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectInvitationNotFound
+			}
+			return err
+		}
+		if err := model.LockProjectMemberForUpdate(tx).
+			Where("id = ? AND user_id = ?", invitationID, userID).
+			First(&member).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectInvitationNotFound
+			}
+			return err
+		}
+		if member.Status != model.ProjectMemberStatusPending {
+			return ErrProjectInvitationNotPending
+		}
+		return tx.Model(&model.ProjectMember{}).
+			Where("id = ? AND status = ?", member.Id, model.ProjectMemberStatusPending).
+			Update("status", model.ProjectMemberStatusAccepted).Error
+	})
+}
+
+func DeclineProjectInvitation(invitationID, userID int) error {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		var member model.ProjectMember
+		err := tx.
+			Where("id = ? AND user_id = ?", invitationID, userID).
+			First(&member).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProjectInvitationNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var project model.Project
+		if err := model.LockProjectForUpdate(tx).
+			Select("id").
+			First(&project, member.ProjectId).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectInvitationNotFound
+			}
+			return err
+		}
+		if err := model.LockProjectMemberForUpdate(tx).
+			Where("id = ? AND user_id = ?", invitationID, userID).
+			First(&member).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectInvitationNotFound
+			}
+			return err
+		}
+		if member.Status != model.ProjectMemberStatusPending {
+			return ErrProjectInvitationNotPending
+		}
+		return tx.Delete(&member).Error
+	})
 }
 
 func normalizeProjectMutationInput(tx *gorm.DB, input *ProjectMutationInput, existing *model.Project) error {
@@ -503,49 +627,103 @@ func stringsToProjectList(value string) []string {
 	return strings.Split(value, ",")
 }
 
-func buildProjectMembers(tx *gorm.DB, ownerID int, inputs []ProjectMemberInput) ([]model.ProjectMember, error) {
+func buildProjectMembers(
+	tx *gorm.DB,
+	ownerID int,
+	inputs []ProjectMemberInput,
+	existingMembers []model.ProjectMember,
+) ([]model.ProjectMember, error) {
 	if len(inputs) > projectMembersMaxCount {
 		return nil, ErrProjectTooManyMembers
 	}
-	linkedUserIDs := make([]int, 0, 1)
-	seenLinkedUsers := make(map[int]struct{}, 1)
-	for _, input := range inputs {
+
+	existingStatusByUserID := make(map[int]model.ProjectMemberStatus, len(existingMembers))
+	for _, member := range existingMembers {
+		if member.UserId <= 0 {
+			continue
+		}
+		status := member.Status
+		if status != model.ProjectMemberStatusPending {
+			status = model.ProjectMemberStatusAccepted
+		}
+		existingStatusByUserID[member.UserId] = status
+	}
+
+	seenUserIDs := make(map[int]struct{}, len(inputs))
+	studentIDs := make(map[string]struct{}, len(inputs))
+	for i := range inputs {
+		input := &inputs[i]
 		if input.UserId < 0 {
 			return nil, ErrProjectMemberLinkedUserForbidden
 		}
-		if input.UserId == 0 {
-			continue
+		if input.UserId > 0 && input.UserId != ownerID {
+			if _, exists := existingStatusByUserID[input.UserId]; !exists {
+				input.UserId = 0
+			}
 		}
-		if input.UserId != ownerID {
-			return nil, ErrProjectMemberLinkedUserForbidden
+		if input.UserId > 0 {
+			seenUserIDs[input.UserId] = struct{}{}
 		}
-		if _, exists := seenLinkedUsers[input.UserId]; !exists {
-			seenLinkedUsers[input.UserId] = struct{}{}
-			linkedUserIDs = append(linkedUserIDs, input.UserId)
+		input.StudentId = strings.TrimSpace(input.StudentId)
+		if input.StudentId != "" {
+			studentIDs[input.StudentId] = struct{}{}
 		}
 	}
 
-	linkedUsers := make(map[int]model.User, len(linkedUserIDs))
-	if len(linkedUserIDs) > 0 {
+	usersByID := make(map[int]model.User, len(seenUserIDs))
+	if len(seenUserIDs) > 0 {
+		userIDs := make([]int, 0, len(seenUserIDs))
+		for userID := range seenUserIDs {
+			userIDs = append(userIDs, userID)
+		}
 		var users []model.User
 		if err := tx.Select("id", "username", "display_name", "student_id").
-			Where("id IN ?", linkedUserIDs).
+			Where("id IN ?", userIDs).
 			Find(&users).Error; err != nil {
 			return nil, err
 		}
 		for _, user := range users {
-			linkedUsers[user.Id] = user
+			usersByID[user.Id] = user
 		}
-		if len(linkedUsers) != len(linkedUserIDs) {
+		if len(usersByID) != len(seenUserIDs) {
 			return nil, ErrProjectMemberUserNotFound
+		}
+	}
+
+	usersByStudentID := make(map[string][]model.User, len(studentIDs))
+	if len(studentIDs) > 0 {
+		studentIDValues := make([]string, 0, len(studentIDs))
+		for studentID := range studentIDs {
+			studentIDValues = append(studentIDValues, studentID)
+		}
+		var users []model.User
+		if err := tx.Select("id", "username", "display_name", "student_id").
+			Where("student_id IN ?", studentIDValues).
+			Find(&users).Error; err != nil {
+			return nil, err
+		}
+		for _, user := range users {
+			studentID := strings.TrimSpace(user.StudentId)
+			usersByStudentID[studentID] = append(usersByStudentID[studentID], user)
 		}
 	}
 
 	members := make([]model.ProjectMember, 0, len(inputs))
 	for i := range inputs {
 		input := inputs[i]
-		if input.UserId > 0 {
-			user := linkedUsers[input.UserId]
+		user, matched := usersByID[input.UserId]
+		if !matched && input.StudentId != "" {
+			candidates := usersByStudentID[input.StudentId]
+			if len(candidates) > 1 {
+				return nil, ErrProjectMemberStudentIdAmbiguous
+			}
+			if len(candidates) == 1 {
+				user = candidates[0]
+				matched = true
+			}
+		}
+		status := model.ProjectMemberStatusAccepted
+		if matched {
 			input.Name = user.DisplayName
 			if strings.TrimSpace(input.Name) == "" {
 				input.Name = user.Username
@@ -554,6 +732,15 @@ func buildProjectMembers(tx *gorm.DB, ownerID int, inputs []ProjectMemberInput) 
 			if strings.TrimSpace(input.StudentId) == "" {
 				input.StudentId = user.Username
 			}
+			input.UserId = user.Id
+			if user.Id != ownerID {
+				status = model.ProjectMemberStatusPending
+				if existingStatusByUserID[user.Id] == model.ProjectMemberStatusAccepted {
+					status = model.ProjectMemberStatusAccepted
+				}
+			}
+		} else {
+			input.UserId = 0
 		}
 
 		input.Name = strings.TrimSpace(input.Name)
@@ -584,6 +771,7 @@ func buildProjectMembers(tx *gorm.DB, ownerID int, inputs []ProjectMemberInput) 
 		}
 		members = append(members, model.ProjectMember{
 			UserId:     input.UserId,
+			Status:     status,
 			Name:       input.Name,
 			StudentId:  input.StudentId,
 			Role:       input.Role,
@@ -593,6 +781,46 @@ func buildProjectMembers(tx *gorm.DB, ownerID int, inputs []ProjectMemberInput) 
 		})
 	}
 	return members, nil
+}
+
+func notifyProjectMemberInvitations(project *model.Project, previousPendingUserIDs map[int]struct{}) {
+	for _, member := range project.Members {
+		if member.Status != model.ProjectMemberStatusPending ||
+			member.UserId <= 0 ||
+			member.UserId == project.OwnerId {
+			continue
+		}
+		if _, exists := previousPendingUserIDs[member.UserId]; exists {
+			continue
+		}
+		var user model.User
+		if err := model.DB.Select("id", "email", "setting").First(&user, member.UserId).Error; err != nil {
+			common.SysLog(common.LogText(
+				"failed to load project invitation recipient %d: %s",
+				member.UserId,
+				err.Error(),
+			))
+			continue
+		}
+		content := fmt.Sprintf(
+			"%s invited you to join %s as %s. Sign in to the project square notification center to accept or decline.",
+			project.Owner.DisplayName,
+			project.Title,
+			member.Role,
+		)
+		if err := NotifyUser(
+			user.Id,
+			user.Email,
+			user.GetSetting(),
+			dto.NewNotify("project_invitation", "Project invitation", content, nil),
+		); err != nil {
+			common.SysLog(common.LogText(
+				"failed to send project invitation to user %d: %s",
+				user.Id,
+				err.Error(),
+			))
+		}
+	}
 }
 
 func buildProjectImages(inputs []ProjectImageInput) ([]model.ProjectImage, error) {

@@ -50,15 +50,20 @@ func runQuotaGrantOnce() {
 	// Force-on users still receive quota while the global switch is off, so the
 	// task runs whenever an amount is configured and lets the per-user filter
 	// decide eligibility.
-	if common.QuotaGrantAmount <= 0 {
-		return
-	}
 	now := time.Now()
-	if !quotaGrantDue(now, common.QuotaGrantLastRunTime) {
+	common.OptionMapRWMutex.RLock()
+	amount, clearZero, enabled, period := common.QuotaGrantAmount, common.QuotaGrantClearZero, common.QuotaGrantEnabled, common.QuotaGrantPeriod
+	due := quotaGrantDue(now, common.QuotaGrantLastRunTime)
+	common.OptionMapRWMutex.RUnlock()
+	if amount <= 0 || !due {
 		return
 	}
 
-	granted, err := model.GrantQuotaToAllCommonUsers(common.QuotaGrantAmount, common.QuotaGrantClearZero, common.QuotaGrantEnabled)
+	var monthStart int64
+	if period == "monthly" {
+		monthStart = model.MonthlyQuotaGrantPeriodStart(now)
+	}
+	granted, err := model.GrantQuotaToAllCommonUsers(amount, clearZero, enabled, monthStart)
 	if err != nil {
 		logger.LogWarn(context.Background(), common.LogText("quota grant task failed: %v", err))
 		return
@@ -69,12 +74,11 @@ func runQuotaGrantOnce() {
 		return
 	}
 
-	common.QuotaGrantLastRunTime = now.Unix()
 	if err := model.UpdateOption("QuotaGrantLastRunTime", strconv.FormatInt(now.Unix(), 10)); err != nil {
 		logger.LogWarn(context.Background(), common.LogText("failed to persist quota grant last run time: %v", err))
 	}
 	if granted > 0 {
-		logger.LogInfo(context.Background(), common.LogText("quota grant completed: period=%s amount=%d granted=%d", common.QuotaGrantPeriod, common.QuotaGrantAmount, granted))
+		logger.LogInfo(context.Background(), common.LogText("quota grant completed: period=%s amount=%d granted=%d", period, amount, granted))
 	}
 }
 

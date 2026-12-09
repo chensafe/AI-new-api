@@ -951,8 +951,10 @@ func TestProjectMutationControllerLinkedMemberPrivacy(t *testing.T) {
 		common.RoleCommonUser,
 	)
 	response := decodeProjectMutationTestResponse(t, rejected)
-	assert.False(t, response.Success)
-	assert.Equal(t, ProjectMemberLinkedUserForbiddenMessage, response.MessageKey)
+	require.True(t, response.Success, rejected.Body.String())
+	require.Len(t, response.Data.Members, 1)
+	assert.Zero(t, response.Data.Members[0].UserId)
+	assert.Equal(t, other.DisplayName, response.Data.Members[0].Name)
 
 	selfLink := validProjectMutationRequestBody(category.Id)
 	selfLink["members"] = []map[string]any{{
@@ -975,12 +977,11 @@ func TestProjectMutationControllerLinkedMemberPrivacy(t *testing.T) {
 	require.True(t, createdResponse.Success, created.Body.String())
 	require.Len(t, createdResponse.Data.Members, 1)
 	assert.Equal(t, owner.DisplayName, createdResponse.Data.Members[0].Name)
+	assert.Equal(t, owner.StudentId, createdResponse.Data.Members[0].StudentId)
 	require.NotNil(t, createdResponse.Data.Owner)
 	assert.Equal(t, owner.DisplayName, createdResponse.Data.Owner.DisplayName)
 
-	var raw map[string]any
-	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &raw), created.Body.String())
-	for _, forbidden := range []string{"student_id", "password", "email", "username", "access_token"} {
+	for _, forbidden := range []string{"password", "email", "username", "access_token"} {
 		assert.NotContains(t, created.Body.String(), `"`+forbidden+`"`)
 	}
 
@@ -1001,7 +1002,7 @@ func TestProjectMutationControllerLinkedMemberPrivacy(t *testing.T) {
 	require.True(t, updatedResponse.Success, updated.Body.String())
 	require.Len(t, updatedResponse.Data.Members, 1)
 	assert.Equal(t, owner.DisplayName, updatedResponse.Data.Members[0].Name)
-	for _, forbidden := range []string{"student_id", "password", "email", "username", "access_token"} {
+	for _, forbidden := range []string{"password", "email", "username", "access_token"} {
 		assert.NotContains(t, updated.Body.String(), `"`+forbidden+`"`)
 	}
 
@@ -1017,7 +1018,7 @@ func TestProjectMutationControllerLinkedMemberPrivacy(t *testing.T) {
 	)
 	require.Contains(t, mine.Body.String(), `"success":true`, mine.Body.String())
 	require.Contains(t, mine.Body.String(), `"owner"`, mine.Body.String())
-	for _, forbidden := range []string{"student_id", "password", "email", "username", "access_token"} {
+	for _, forbidden := range []string{"password", "email", "username", "access_token"} {
 		assert.NotContains(t, mine.Body.String(), `"`+forbidden+`"`)
 	}
 }

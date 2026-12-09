@@ -56,6 +56,7 @@ const optionalAssetUrl = z
 
 const projectMemberSchema = z.object({
   user_id: z.number().int().nonnegative().optional(),
+  status: z.enum(['pending', 'accepted']).optional(),
   name: z
     .string()
     .trim()

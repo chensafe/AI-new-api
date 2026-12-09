@@ -97,6 +97,7 @@ type User struct {
 	AccessTokenCreatedAt *int64                     `json:"-" gorm:"type:bigint;column:access_token_created_at"`    // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 	Quota                int                        `json:"quota" gorm:"type:int;default:0"`
 	QuotaGrantMode       int                        `json:"quota_grant_mode" gorm:"type:int;default:0;column:quota_grant_mode"`
+	MonthlyQuotaGrant    int64                      `json:"-" gorm:"not null;default:0"`                            // Unix timestamp of the last granted month boundary
 	UsedQuota            int                        `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
 	RequestCount         int                        `json:"request_count" gorm:"type:int;default:0;"`               // request number
 	Group                string                     `json:"group" gorm:"type:varchar(64);default:'default'"`

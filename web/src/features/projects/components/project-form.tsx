@@ -1,5 +1,3 @@
-import { zodResolver } from '@hookform/resolvers/zod'
-import { Link, useNavigate } from '@tanstack/react-router'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -17,7 +15,10 @@ You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
-*/ import { ArrowLeft, Check, Loader2, Save } from 'lucide-react'
+*/
+import { zodResolver } from '@hookform/resolvers/zod'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { ArrowLeft, Check, Loader2, Save } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -128,6 +129,7 @@ function projectToFormValues(
     members:
       project.members?.map((member, index) => ({
         user_id: member.user_id,
+        status: member.status,
         name: member.name,
         student_id:
           member.student_id ||

@@ -376,6 +376,14 @@ func TestProjectPublicDatabaseMatrix(t *testing.T) {
 		t.Run(dialect, func(t *testing.T) {
 			db := useProjectQueryTestDB(t, dialect)
 			fixture := seedProjectQueryFixture(t, db)
+			require.NoError(t, db.Create(&ProjectMember{
+				ProjectId: fixture.alpha.Id,
+				UserId:    fixture.owner.Id,
+				Status:    ProjectMemberStatusPending,
+				Name:      "Pending Member",
+				Role:      "Maintainer",
+				SortOrder: 2,
+			}).Error)
 
 			projects, total, err := ListPublishedProjects(ProjectListOptions{
 				Technology: "React",
@@ -391,6 +399,7 @@ func TestProjectPublicDatabaseMatrix(t *testing.T) {
 			project, err := GetPublishedProject(fixture.alpha.Id)
 			require.NoError(t, err)
 			require.Len(t, project.Members, 1)
+			assert.NotEqual(t, "Pending Member", project.Members[0].Name)
 			require.Len(t, project.Images, 1)
 			assert.Equal(t, fixture.tools.Id, project.Category.Id)
 

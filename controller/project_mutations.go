@@ -33,12 +33,15 @@ const (
 	ProjectMemberStudentTooLongMessage      = "Project member student ID is too long"
 	ProjectMemberUserNotFoundMessage        = "Project member user not found"
 	ProjectMemberLinkedUserForbiddenMessage = "Project members may only link the project owner"
+	ProjectMemberStudentIdAmbiguousMessage  = "Project member student ID matches multiple users"
 	ProjectTooManyMembersMessage            = "A project can have at most 20 members"
 	ProjectImageURLRequiredMessage          = "Project image URL is required"
 	ProjectImageUnavailableMessage          = "Project image is unavailable"
 	ProjectTooManyImagesMessage             = "A project can have at most 8 images"
 	ProjectListEntryContainsCommaMessage    = "Project list entries must not contain commas"
 	ProjectForbiddenMessage                 = "You do not have permission to modify this project"
+	ProjectInvitationNotFoundMessage        = "Project invitation not found"
+	ProjectInvitationNotPendingMessage      = "Project invitation is no longer pending"
 )
 
 type projectMutationMemberRequest struct {
@@ -77,14 +80,15 @@ type projectMutationRequest struct {
 }
 
 type ownedProjectMemberResponse struct {
-	Id         int    `json:"id"`
-	UserId     int    `json:"user_id,omitempty"`
-	Name       string `json:"name"`
-	StudentId  string `json:"student_id,omitempty"`
-	Role       string `json:"role"`
-	AvatarUrl  string `json:"avatar_url,omitempty"`
-	ProfileUrl string `json:"profile_url,omitempty"`
-	SortOrder  int    `json:"sort_order"`
+	Id         int                       `json:"id"`
+	UserId     int                       `json:"user_id,omitempty"`
+	Status     model.ProjectMemberStatus `json:"status"`
+	Name       string                    `json:"name"`
+	StudentId  string                    `json:"student_id,omitempty"`
+	Role       string                    `json:"role"`
+	AvatarUrl  string                    `json:"avatar_url,omitempty"`
+	ProfileUrl string                    `json:"profile_url,omitempty"`
+	SortOrder  int                       `json:"sort_order"`
 }
 
 type ownedProjectImageResponse struct {
@@ -373,8 +377,9 @@ func toOwnedProjectResponse(project *model.Project) ownedProjectResponse {
 			result.Members = append(result.Members, ownedProjectMemberResponse{
 				Id:         member.Id,
 				UserId:     member.UserId,
+				Status:     projectMemberResponseStatus(member.Status),
 				Name:       member.Name,
-				StudentId:  ownedProjectMemberStudentId(member),
+				StudentId:  member.StudentId,
 				Role:       member.Role,
 				AvatarUrl:  member.AvatarUrl,
 				ProfileUrl: member.ProfileUrl,
@@ -395,11 +400,11 @@ func toOwnedProjectResponse(project *model.Project) ownedProjectResponse {
 	return result
 }
 
-func ownedProjectMemberStudentId(member model.ProjectMember) string {
-	if member.UserId > 0 {
-		return ""
+func projectMemberResponseStatus(status model.ProjectMemberStatus) model.ProjectMemberStatus {
+	if status == model.ProjectMemberStatusPending {
+		return status
 	}
-	return member.StudentId
+	return model.ProjectMemberStatusAccepted
 }
 
 func writeProjectMutationError(c *gin.Context, err error) {
@@ -446,6 +451,8 @@ func writeProjectMutationError(c *gin.Context, err error) {
 		common.ApiErrorT(c, ProjectMemberUserNotFoundMessage)
 	case errors.Is(err, service.ErrProjectMemberLinkedUserForbidden):
 		common.ApiErrorT(c, ProjectMemberLinkedUserForbiddenMessage)
+	case errors.Is(err, service.ErrProjectMemberStudentIdAmbiguous):
+		common.ApiErrorT(c, ProjectMemberStudentIdAmbiguousMessage)
 	case errors.Is(err, service.ErrProjectTooManyMembers):
 		common.ApiErrorT(c, ProjectTooManyMembersMessage)
 	case errors.Is(err, service.ErrProjectImageURLRequired):
@@ -458,6 +465,10 @@ func writeProjectMutationError(c *gin.Context, err error) {
 		common.ApiErrorT(c, ProjectListEntryContainsCommaMessage)
 	case errors.Is(err, service.ErrProjectForbidden):
 		common.ApiErrorT(c, ProjectForbiddenMessage)
+	case errors.Is(err, service.ErrProjectInvitationNotFound):
+		common.ApiErrorT(c, ProjectInvitationNotFoundMessage)
+	case errors.Is(err, service.ErrProjectInvitationNotPending):
+		common.ApiErrorT(c, ProjectInvitationNotPendingMessage)
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		common.ApiErrorT(c, ProjectNotFoundMessage)
 	default:

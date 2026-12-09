@@ -19,11 +19,29 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { SignUp } from '@/features/auth/sign-up'
+import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/(auth)/sign-up')({
   component: SignUp,
-  beforeLoad: async () => {
+  beforeLoad: async ({ context }) => {
+    const status = await context.queryClient.fetchQuery(statusQueryOptions)
+    if (status?.unified_auth_enabled === true) {
+      let url: URL | undefined
+      const target = status.unified_auth_register_url
+      if (typeof target === 'string') {
+        try {
+          url = new URL(target)
+        } catch {
+          throw redirect({ to: '/sign-in', replace: true })
+        }
+      }
+      if (url?.protocol === 'https:' && !url.username && !url.password) {
+        throw redirect({ href: url.href, reloadDocument: true, replace: true })
+      }
+      throw redirect({ to: '/sign-in', replace: true })
+    }
+
     const { auth } = useAuthStore.getState()
 
     // 如果已经有用户信息，说明已登录，注册页对其无意义，跳转到 dashboard

@@ -386,14 +386,21 @@ func loadProjectMemberPreviews(projects []Project) error {
 	query := "SELECT project_members.id, project_members.project_id, project_members.name, " +
 		"project_members.avatar_url, project_members.sort_order FROM " + memberTable + " AS project_members " +
 		"WHERE project_members.project_id IN ? AND project_members.deleted_at IS NULL " +
+		"AND (project_members.status = ? OR project_members.status = '') " +
 		"AND (SELECT COUNT(*) FROM " + memberTable + " AS earlier_members " +
 		"WHERE earlier_members.project_id = project_members.project_id " +
 		"AND earlier_members.deleted_at IS NULL " +
+		"AND (earlier_members.status = ? OR earlier_members.status = '') " +
 		"AND (earlier_members.sort_order < project_members.sort_order " +
 		"OR (earlier_members.sort_order = project_members.sort_order AND earlier_members.id < project_members.id))) < 3 " +
 		"ORDER BY project_members.project_id ASC, project_members.sort_order ASC, project_members.id ASC"
 	var members []ProjectMember
-	if err := DB.Raw(query, projectIDs).Scan(&members).Error; err != nil {
+	if err := DB.Raw(
+		query,
+		projectIDs,
+		ProjectMemberStatusAccepted,
+		ProjectMemberStatusAccepted,
+	).Scan(&members).Error; err != nil {
 		return err
 	}
 	membersByProject := make(map[int][]ProjectMember, len(projects))
@@ -425,14 +432,21 @@ func escapeProjectLike(value string) string {
 	).Replace(value)
 }
 
-func projectDetailQuery(db *gorm.DB) *gorm.DB {
+func projectDetailQuery(db *gorm.DB, includePending bool) *gorm.DB {
+	memberQuery := db
+	if !includePending {
+		memberQuery = memberQuery.Where(
+			"status = ? OR status = ''",
+			ProjectMemberStatusAccepted,
+		)
+	}
 	return db.
 		Preload("Owner", func(db *gorm.DB) *gorm.DB {
 			return db.Select("id", "display_name")
 		}).
 		Preload("Category").
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
-			return db.Order("sort_order ASC, id ASC")
+			return memberQuery.Order("sort_order ASC, id ASC")
 		}).
 		Preload("Images", func(db *gorm.DB) *gorm.DB {
 			return db.Order("sort_order ASC, id ASC")
@@ -441,7 +455,7 @@ func projectDetailQuery(db *gorm.DB) *gorm.DB {
 
 func GetPublishedProject(id int) (*Project, error) {
 	var project Project
-	err := projectDetailQuery(DB).
+	err := projectDetailQuery(DB, false).
 		Where("publication_status = ?", ProjectPublicationStatusPublished).
 		First(&project, id).Error
 	if err != nil {
@@ -452,7 +466,16 @@ func GetPublishedProject(id int) (*Project, error) {
 
 func GetProjectById(id int) (*Project, error) {
 	var project Project
-	err := projectDetailQuery(DB).First(&project, id).Error
+	err := projectDetailQuery(DB, false).First(&project, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &project, nil
+}
+
+func GetProjectByIdIncludingPending(id int) (*Project, error) {
+	var project Project
+	err := projectDetailQuery(DB, true).First(&project, id).Error
 	if err != nil {
 		return nil, err
 	}

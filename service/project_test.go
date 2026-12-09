@@ -276,10 +276,15 @@ func TestProjectMutationLinkedMemberRules(t *testing.T) {
 	otherLink := validProjectMutationInput(fixture.category.Id)
 	otherLink.Members = []ProjectMemberInput{{
 		UserId: fixture.other.Id,
+		Name:   "Forged User",
 		Role:   "Maintainer",
 	}}
-	_, err := CreateProject(fixture.owner.Id, otherLink)
-	assert.ErrorIs(t, err, ErrProjectMemberLinkedUserForbidden)
+	project, err := CreateProject(fixture.owner.Id, otherLink)
+	require.NoError(t, err)
+	require.Len(t, project.Members, 1)
+	assert.Zero(t, project.Members[0].UserId)
+	assert.Equal(t, model.ProjectMemberStatusAccepted, project.Members[0].Status)
+	assert.Equal(t, "Forged User", project.Members[0].Name)
 
 	negativeLink := validProjectMutationInput(fixture.category.Id)
 	negativeLink.Members = []ProjectMemberInput{{
@@ -297,20 +302,114 @@ func TestProjectMutationLinkedMemberRules(t *testing.T) {
 		StudentId: "impersonated-student",
 		Role:      "Owner",
 	}}
-	project, err := CreateProject(fixture.owner.Id, selfLink)
+	selfProject, err := CreateProject(fixture.owner.Id, selfLink)
 	require.NoError(t, err)
-	require.Len(t, project.Members, 1)
-	assert.Equal(t, fixture.owner.DisplayName, project.Members[0].Name)
-	assert.Equal(t, fixture.owner.StudentId, project.Members[0].StudentId)
+	require.Len(t, selfProject.Members, 1)
+	assert.Equal(t, fixture.owner.DisplayName, selfProject.Members[0].Name)
+	assert.Equal(t, fixture.owner.StudentId, selfProject.Members[0].StudentId)
 
 	otherMembers := []ProjectMemberInput{{
 		UserId: fixture.other.Id,
+		Name:   "Forged Again",
 		Role:   "Maintainer",
 	}}
-	_, err = UpdateProject(project.Id, fixture.owner.Id, common.RoleCommonUser, ProjectUpdateInput{
+	updated, err := UpdateProject(selfProject.Id, fixture.owner.Id, common.RoleCommonUser, ProjectUpdateInput{
 		Members: &otherMembers,
 	})
-	assert.ErrorIs(t, err, ErrProjectMemberLinkedUserForbidden)
+	require.NoError(t, err)
+	require.Len(t, updated.Members, 1)
+	assert.Zero(t, updated.Members[0].UserId)
+	assert.Equal(t, "Forged Again", updated.Members[0].Name)
+}
+
+func TestProjectMutationStudentIDInvitationLifecycle(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+
+	input := validProjectMutationInput(fixture.category.Id)
+	input.Members = []ProjectMemberInput{{
+		Name:      "Ignored Name",
+		StudentId: fixture.other.StudentId,
+		Role:      "Maintainer",
+	}}
+
+	project, err := CreateProject(fixture.owner.Id, input)
+	require.NoError(t, err)
+	require.Len(t, project.Members, 1)
+	assert.Equal(t, fixture.other.Id, project.Members[0].UserId)
+	assert.Equal(t, fixture.other.DisplayName, project.Members[0].Name)
+	assert.Equal(t, fixture.other.StudentId, project.Members[0].StudentId)
+	assert.Equal(t, model.ProjectMemberStatusPending, project.Members[0].Status)
+
+	publicProject, err := model.GetPublishedProject(project.Id)
+	require.NoError(t, err)
+	assert.Empty(t, publicProject.Members)
+
+	invitations, err := ListProjectInvitations(fixture.other.Id)
+	require.NoError(t, err)
+	require.Len(t, invitations, 1)
+	assert.Equal(t, project.Id, invitations[0].ProjectId)
+	assert.Equal(t, fixture.owner.DisplayName, invitations[0].OwnerName)
+
+	require.NoError(t, AcceptProjectInvitation(invitations[0].Id, fixture.other.Id))
+	assert.ErrorIs(
+		t,
+		AcceptProjectInvitation(invitations[0].Id, fixture.other.Id),
+		ErrProjectInvitationNotPending,
+	)
+	assert.Empty(t, mustListProjectInvitations(t, fixture.other.Id))
+
+	publicProject, err = model.GetPublishedProject(project.Id)
+	require.NoError(t, err)
+	require.Len(t, publicProject.Members, 1)
+	assert.Equal(t, fixture.other.DisplayName, publicProject.Members[0].Name)
+
+	update := validProjectMutationInput(fixture.category.Id)
+	update.Members = []ProjectMemberInput{{
+		UserId:    fixture.other.Id,
+		StudentId: fixture.other.StudentId,
+		Role:      "Core maintainer",
+	}}
+	updated, err := UpdateProject(
+		project.Id,
+		fixture.owner.Id,
+		common.RoleCommonUser,
+		fullProjectUpdateInput(update),
+	)
+	require.NoError(t, err)
+	require.Len(t, updated.Members, 1)
+	assert.Equal(t, model.ProjectMemberStatusAccepted, updated.Members[0].Status)
+	assert.Equal(t, "Core maintainer", updated.Members[0].Role)
+}
+
+func TestProjectMutationDeclineInvitationRemovesMember(t *testing.T) {
+	db := useProjectMutationServiceTestDB(t)
+	fixture := seedProjectMutationServiceFixture(t, db)
+
+	input := validProjectMutationInput(fixture.category.Id)
+	input.Members = []ProjectMemberInput{{
+		Name:      fixture.other.DisplayName,
+		StudentId: fixture.other.StudentId,
+		Role:      "Maintainer",
+	}}
+	project, err := CreateProject(fixture.owner.Id, input)
+	require.NoError(t, err)
+	invitations := mustListProjectInvitations(t, fixture.other.Id)
+	require.Len(t, invitations, 1)
+
+	require.NoError(t, DeclineProjectInvitation(invitations[0].Id, fixture.other.Id))
+	assert.Empty(t, mustListProjectInvitations(t, fixture.other.Id))
+
+	publicProject, err := model.GetPublishedProject(project.Id)
+	require.NoError(t, err)
+	assert.Empty(t, publicProject.Members)
+}
+
+func mustListProjectInvitations(t *testing.T, userID int) []model.ProjectInvitation {
+	t.Helper()
+	invitations, err := ListProjectInvitations(userID)
+	require.NoError(t, err)
+	return invitations
 }
 
 func TestProjectMutationLinkedMemberUsesUsernameAsStudentIDFallback(t *testing.T) {
@@ -1281,6 +1380,47 @@ func TestProjectCRUDDatabaseMatrix(t *testing.T) {
 			require.Len(t, updated.Members, 1)
 			require.Len(t, updated.Images, 1)
 			assert.Contains(t, updated.SearchText, "matrix updated")
+		})
+	}
+}
+
+func TestProjectInvitationDatabaseMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		dialect string
+		env     string
+	}{
+		{dialect: "sqlite"},
+		{dialect: "mysql", env: "TEST_MYSQL_DSN"},
+		{dialect: "postgres", env: "TEST_POSTGRES_DSN"},
+	} {
+		t.Run(tc.dialect, func(t *testing.T) {
+			dsn := ""
+			if tc.env != "" {
+				dsn = strings.TrimSpace(os.Getenv(tc.env))
+				if dsn == "" {
+					t.Skip(tc.env + " is not configured")
+				}
+			}
+			db := useProjectMutationServiceTestDBDialect(t, tc.dialect, dsn)
+			fixture := seedProjectMutationServiceFixture(t, db)
+			input := validProjectMutationInput(fixture.category.Id)
+			input.Members = []ProjectMemberInput{{
+				StudentId: fixture.other.StudentId,
+				Role:      "Maintainer",
+			}}
+
+			project, err := CreateProject(fixture.owner.Id, input)
+			require.NoError(t, err)
+			invitations, err := ListProjectInvitations(fixture.other.Id)
+			require.NoError(t, err)
+			require.Len(t, invitations, 1)
+			assert.Equal(t, project.Id, invitations[0].ProjectId)
+
+			require.NoError(t, AcceptProjectInvitation(invitations[0].Id, fixture.other.Id))
+			publicProject, err := model.GetPublishedProject(project.Id)
+			require.NoError(t, err)
+			require.Len(t, publicProject.Members, 1)
+			assert.Equal(t, fixture.other.DisplayName, publicProject.Members[0].Name)
 		})
 	}
 }

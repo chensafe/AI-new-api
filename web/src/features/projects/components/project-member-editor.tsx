@@ -15,7 +15,8 @@ You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
-*/ import { Plus, Trash2, UserPlus } from 'lucide-react'
+*/
+import { Plus, Trash2, UserPlus } from 'lucide-react'
 import { useFieldArray, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -53,6 +54,7 @@ export function ProjectMemberEditor(props: ProjectMemberEditorProps) {
     if (!props.currentUser || hasSelf) return
     append({
       user_id: props.currentUser.id,
+      status: 'accepted',
       name:
         props.currentUser.display_name ||
         props.currentUser.username ||
@@ -63,7 +65,7 @@ export function ProjectMemberEditor(props: ProjectMemberEditorProps) {
   }
 
   const addExternal = () => {
-    append({ name: '', student_id: '', role: '' })
+    append({ name: '', student_id: '', role: '', status: 'accepted' })
   }
   return (
     <div className='space-y-4'>
@@ -71,7 +73,9 @@ export function ProjectMemberEditor(props: ProjectMemberEditorProps) {
         <div>
           <p className='text-sm font-medium'>{t('Team members')}</p>
           <p className='text-muted-foreground text-xs'>
-            {t('Link yourself as a site member or add collaborators manually.')}
+            {t(
+              'Enter the exact student ID to invite a site user. Invitations must be accepted before the member appears publicly.'
+            )}
           </p>
         </div>
         <div className='flex gap-2'>
@@ -110,6 +114,7 @@ export function ProjectMemberEditor(props: ProjectMemberEditorProps) {
         <div className='space-y-3'>
           {fields.map((member, index) => {
             const linked = Boolean(member.user_id)
+            const pending = member.status === 'pending'
             return (
               <div key={member.id} className='rounded-xl border p-4'>
                 <div className='mb-3 flex items-center justify-between gap-2'>
@@ -118,7 +123,11 @@ export function ProjectMemberEditor(props: ProjectMemberEditorProps) {
                       {t('Member {{index}}', { index: index + 1 })}
                     </span>
                     {linked && (
-                      <Badge variant='secondary'>{t('Site member')}</Badge>
+                      <Badge variant={pending ? 'warning' : 'secondary'}>
+                        {pending
+                          ? t('Awaiting confirmation')
+                          : t('Site member')}
+                      </Badge>
                     )}
                   </div>
                   <Button

@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -51,6 +52,17 @@ type publicProjectImage struct {
 	Id        int    `json:"id"`
 	Url       string `json:"url"`
 	SortOrder int    `json:"sort_order"`
+}
+
+type projectInvitationResponse struct {
+	Id             int    `json:"id"`
+	ProjectId      int    `json:"project_id"`
+	ProjectTitle   string `json:"project_title"`
+	ProjectSummary string `json:"project_summary"`
+	OwnerId        int    `json:"owner_id"`
+	OwnerName      string `json:"owner_name"`
+	Role           string `json:"role"`
+	CreatedAt      int64  `json:"created_at"`
 }
 
 type publicProjectList struct {
@@ -179,6 +191,61 @@ func GetPublishedProject(c *gin.Context) {
 		}
 	}
 	common.ApiSuccess(c, toPublicProjectDetail(project, userID > 0, likedByMe))
+}
+
+func ListProjectInvitations(c *gin.Context) {
+	invitations, err := service.ListProjectInvitations(c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	result := make([]projectInvitationResponse, 0, len(invitations))
+	for _, invitation := range invitations {
+		result = append(result, projectInvitationResponse{
+			Id:             invitation.Id,
+			ProjectId:      invitation.ProjectId,
+			ProjectTitle:   invitation.ProjectTitle,
+			ProjectSummary: invitation.ProjectSummary,
+			OwnerId:        invitation.OwnerId,
+			OwnerName:      invitation.OwnerName,
+			Role:           invitation.Role,
+			CreatedAt:      invitation.CreatedAt,
+		})
+	}
+	common.ApiSuccess(c, result)
+}
+
+func AcceptProjectInvitation(c *gin.Context) {
+	invitationID, ok := parseProjectInvitationID(c)
+	if !ok {
+		return
+	}
+	if err := service.AcceptProjectInvitation(invitationID, c.GetInt("id")); err != nil {
+		writeProjectMutationError(c, err)
+		return
+	}
+	common.ApiSuccessT(c, "Project invitation accepted", nil)
+}
+
+func DeclineProjectInvitation(c *gin.Context) {
+	invitationID, ok := parseProjectInvitationID(c)
+	if !ok {
+		return
+	}
+	if err := service.DeclineProjectInvitation(invitationID, c.GetInt("id")); err != nil {
+		writeProjectMutationError(c, err)
+		return
+	}
+	common.ApiSuccessT(c, "Project invitation declined", nil)
+}
+
+func parseProjectInvitationID(c *gin.Context) (int, bool) {
+	id, err := strconv.Atoi(c.Param("invitationId"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, ProjectInvitationNotFoundMessage)
+		return 0, false
+	}
+	return id, true
 }
 
 func ListEnabledProjectCategories(c *gin.Context) {
