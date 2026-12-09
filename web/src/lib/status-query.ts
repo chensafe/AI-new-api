@@ -118,7 +118,15 @@ export function readCachedStatus(): StatusData | null {
 function writeCachedStatus(status: StatusData | null): void {
   try {
     if (typeof window !== 'undefined' && status) {
-      window.localStorage.setItem(STATUS_STORAGE_KEY, JSON.stringify(status))
+      const cachedStatus = { ...status }
+      delete cachedStatus.version
+      delete cachedStatus.server_address
+      delete cachedStatus.passkey_rp_ids
+      delete cachedStatus.SidebarModulesAdmin
+      window.localStorage.setItem(
+        STATUS_STORAGE_KEY,
+        JSON.stringify(cachedStatus)
+      )
     }
   } catch {
     /* Storage can be unavailable in private mode. */

@@ -44,7 +44,6 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/about",
 	"GET /api/home_page_content",
 	"GET /api/ratio_config",
-	"GET /api/user/groups",
 
 	// Anonymous account entry points.
 	"GET /api/verification",
@@ -736,4 +735,16 @@ func TestAccessTokenVerificationScopesAreAllListed(t *testing.T) {
 		_, listed := service.AccessTokenVerificationScope(scope)
 		assert.True(t, listed, "verification scope %s has no access token rule", scope)
 	}
+}
+
+func TestUserGroupsEndpointRequiresAuthentication(t *testing.T) {
+	engine := newAccessTokenScopeTestEngine(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/user/groups", nil)
+	response := httptest.NewRecorder()
+
+	engine.ServeHTTP(response, request)
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.Contains(t, response.Body.String(), "AUTH_UNAUTHORIZED")
+	assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 }

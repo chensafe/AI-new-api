@@ -638,13 +638,6 @@ func TestAuditLogsReturnDisplayNameForHistoricalEntries(t *testing.T) {
 			}
 			db, _ := newAuditTestDatabase(t, tc.kind, dsn)
 			logDB, _ := newAuditTestDatabase(t, tc.kind, dsn)
-			if tc.kind == "sqlite" {
-				for _, fixture := range []*gorm.DB{db, logDB} {
-					conn, err := fixture.DB()
-					require.NoError(t, err)
-					t.Cleanup(func() { assert.NoError(t, conn.Close()) })
-				}
-			}
 			previousDB, previousLogDB := model.DB, model.LOG_DB
 			previousLogType := common.LogDatabaseType()
 			model.DB, model.LOG_DB = db, logDB
@@ -890,6 +883,9 @@ func newAuditTestDatabase(t *testing.T, kind, dsn string) (*gorm.DB, string) {
 		path := t.TempDir() + "/audit.db"
 		db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
 		require.NoError(t, err)
+		connection, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, connection.Close()) })
 		return db, path
 	}
 	require.NotEmpty(t, dsn)
