@@ -31,6 +31,12 @@ export interface LoginPayload {
   passwordEncryptionEnabled?: boolean
 }
 
+export interface StudentLoginPayload {
+  studentId: string
+  password: string
+  turnstile?: string
+}
+
 export interface TwoFAPayload {
   code: string
   flow_token: string

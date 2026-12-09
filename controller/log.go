@@ -108,6 +108,31 @@ func ExportUserLogs(c *gin.Context) {
 	exportLogs(c, false)
 }
 
+// ExportUserUsage returns one row per user for the requested time range.
+func ExportUserUsage(c *gin.Context) {
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	if startTimestamp <= 0 || endTimestamp <= 0 || endTimestamp <= startTimestamp {
+		common.ApiErrorT(c, "End time must be after start time")
+		return
+	}
+	if _, err := limitLogTimeRange(startTimestamp, endTimestamp); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	summaries, err := model.SumUserUsageByTimeRange(c.Request.Context(), startTimestamp, endTimestamp)
+	if err != nil {
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		common.SysError(common.LogText("failed to export user usage: %s", err.Error()))
+		common.ApiErrorT(c, "Failed to export user usage")
+		return
+	}
+	common.ApiSuccess(c, summaries)
+}
+
 // exportLogs writes one JSON log per line, newest first, and ends with an API
 // response object: success with the log count, or the failure. Each user runs
 // one export at a time, and every export stays within the longest log time

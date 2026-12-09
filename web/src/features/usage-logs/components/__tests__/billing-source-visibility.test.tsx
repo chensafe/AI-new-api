@@ -138,7 +138,7 @@ test.each([{ enabledPlans: [] }, { enabledPlans: [false] }])(
     })
 
     expect(
-      screen.queryByRole('img', { name: 'Wallet' })
+      screen.queryByRole('img', { name: 'Balance' })
     ).not.toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
   }
@@ -151,7 +151,7 @@ test('shows both source icons in admin view when any system plan is enabled', as
     activeSubscription: false,
   })
 
-  expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
+  expect(screen.getByRole('img', { name: 'Balance' })).toBeVisible()
   expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
 })
 
@@ -162,7 +162,7 @@ test('keeps the subscription marker on a subscription-billed log for a user with
     activeSubscription: false,
   })
 
-  expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('img', { name: 'Balance' })).not.toBeInTheDocument()
   expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
 })
 
@@ -173,7 +173,7 @@ test('shows both source icons for a user with an active subscription', async () 
     activeSubscription: true,
   })
 
-  expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
+  expect(screen.getByRole('img', { name: 'Balance' })).toBeVisible()
   expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
 })
 
@@ -184,13 +184,13 @@ test('uses personal subscriptions when an admin switches to only-self view', asy
     enabledPlans: [true],
     activeSubscription: false,
   })
-  expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
+  expect(screen.getByRole('img', { name: 'Balance' })).toBeVisible()
 
   await user.click(screen.getByRole('button', { name: 'Switch scope' }))
   await waitFor(() => expect(client.isFetching()).toBe(0))
-  expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('img', { name: 'Balance' })).not.toBeInTheDocument()
   expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
 
   await user.click(screen.getByRole('button', { name: 'Switch scope' }))
-  expect(await screen.findByRole('img', { name: 'Wallet' })).toBeVisible()
+  expect(await screen.findByRole('img', { name: 'Balance' })).toBeVisible()
 })

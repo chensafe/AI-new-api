@@ -55,9 +55,13 @@ func exportedRequestIds(lines []map[string]any) []any {
 func seedExportLogs(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, now int64) {
 	t.Helper()
 	require.NoError(t, mainDB.Create(&model.Channel{Id: 9, Name: "primary"}).Error)
+	require.NoError(t, mainDB.Create([]model.User{
+		{Id: 1, Username: "alice", DisplayName: "Alice Chen", Password: "test-password", AffCode: "aff-alice"},
+		{Id: 2, Username: "bob", DisplayName: "Bob Li", Password: "test-password", AffCode: "aff-bob"},
+	}).Error)
 	logs := []model.Log{
-		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, RequestId: "a-1", Other: `{"admin_info":{"use_channel":["9"]}}`},
-		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, RequestId: "b-1"},
+		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, PromptTokens: 10, CompletionTokens: 2, RequestId: "a-1", Other: `{"admin_info":{"use_channel":["9"]}}`},
+		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, PromptTokens: 20, CompletionTokens: 4, RequestId: "b-1", Other: `{"cache_tokens":7,"total_tokens":30}`},
 		{UserId: 1, Username: "alice", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2"},
 		{UserId: 1, Username: "alice", CreatedAt: now - 400*24*3600, Type: model.LogTypeConsume, ModelName: "gpt-a", RequestId: "a-old"},
 	}
@@ -78,6 +82,16 @@ func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, mainTy
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetDatabaseTypes(previousMain, previousLog)
 		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
+		mainSQLDB, mainErr := mainDB.DB()
+		if mainErr == nil {
+			_ = mainSQLDB.Close()
+		}
+		if logDB != mainDB {
+			logSQLDB, logErr := logDB.DB()
+			if logErr == nil {
+				_ = logSQLDB.Close()
+			}
+		}
 	})
 }
 
@@ -107,7 +121,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 				mainType = common.DatabaseTypeSQLite
 			}
 			useLogExportDatabases(t, mainDB, db, mainType, tc.typ)
-			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}))
+			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}, &model.User{}))
 			if tc.kind == "clickhouse" {
 				t.Setenv("LOG_SQL_DSN", isolatedDSN)
 				require.NoError(t, model.InitLogDB())
@@ -131,6 +145,8 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
 			require.Equal(t, true, listed["success"])
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
+			listedItems := listed["data"].(map[string]any)["items"].([]any)
+			assert.Equal(t, "Alice Chen", listedItems[0].(map[string]any)["display_name"])
 
 			own := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, query)
 			require.Len(t, own, 3)
@@ -146,6 +162,28 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "primary", all[2]["channel_name"])
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
+
+			usage := callLogHandler(t, ExportUserUsage, 3, common.RoleAdminUser, query)
+			require.Len(t, usage, 1)
+			require.Equal(t, true, usage[0]["success"])
+			rows := usage[0]["data"].([]any)
+			require.Len(t, rows, 2)
+			alice := rows[0].(map[string]any)
+			assert.Equal(t, float64(1), alice["user_id"])
+			assert.Equal(t, "Alice Chen", alice["name"])
+			assert.Equal(t, "alice", alice["student_id"])
+			assert.Equal(t, float64(10), alice["input_tokens"])
+			assert.Equal(t, float64(0), alice["cache_hit_tokens"])
+			assert.Equal(t, float64(2), alice["output_tokens"])
+			assert.Equal(t, float64(12), alice["total_tokens"])
+			bob := rows[1].(map[string]any)
+			assert.Equal(t, float64(2), bob["user_id"])
+			assert.Equal(t, "Bob Li", bob["name"])
+			assert.Equal(t, "bob", bob["student_id"])
+			assert.Equal(t, float64(20), bob["input_tokens"])
+			assert.Equal(t, float64(7), bob["cache_hit_tokens"])
+			assert.Equal(t, float64(4), bob["output_tokens"])
+			assert.Equal(t, float64(30), bob["total_tokens"])
 		})
 	}
 }
@@ -154,7 +192,7 @@ func TestLogExportRules(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}, &model.QuotaData{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}, &model.QuotaData{}, &model.User{}))
 	now := time.Now().Unix()
 	seedExportLogs(t, db, db, now)
 	logSetting := operation_setting.GetLogSetting()
@@ -173,6 +211,12 @@ func TestLogExportRules(t *testing.T) {
 		assert.Equal(t, false, callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, tooLong)[0]["success"])
 		assert.Equal(t, false, callLogHandler(t, GetLogsSelfStat, 1, common.RoleCommonUser, tooLong)[0]["success"])
 		assert.Equal(t, true, callLogHandler(t, GetUserLogs, 3, common.RoleAdminUser, tooLong)[0]["success"], "administrators search their own logs without a limit")
+		invalidUsage := callLogHandler(t, ExportUserUsage, 3, common.RoleAdminUser, fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now, now))
+		require.Len(t, invalidUsage, 1)
+		assert.Equal(t, "End time must be after start time", invalidUsage[0]["message_key"])
+		tooLongUsage := callLogHandler(t, ExportUserUsage, 3, common.RoleAdminUser, tooLong)
+		require.Len(t, tooLongUsage, 1)
+		assert.Equal(t, "The time range cannot exceed {{days}} days", tooLongUsage[0]["message_key"])
 
 		// The dashboard follows the same range instead of its old one-month limit.
 		fortyDays := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-40*24*3600, now)

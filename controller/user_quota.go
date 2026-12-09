@@ -81,3 +81,32 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 		auditContentEN(action, params), auditOperatorInfo(c), &operation, c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
+
+// manageUserQuotaGrantMode stores the per-user override of the scheduled quota
+// grant. It is a plain setting change, so it skips the step-up proof required
+// for role, password, and permission changes.
+func manageUserQuotaGrantMode(c *gin.Context, req ManageRequest) {
+	if req.Value < model.QuotaGrantModeFollowGlobal || req.Value > model.QuotaGrantModeForceOff {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	target, err := model.GetUserById(req.Id, false)
+	if err != nil {
+		common.ApiErrorT(c, "User does not exist")
+		return
+	}
+	if !canManageTargetRole(c.GetInt("role"), target.Role) {
+		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
+		return
+	}
+	if err := model.UpdateUserQuotaGrantMode(target.Id, req.Value); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAuditFor(c, target.Id, "user.quota_grant_mode", map[string]any{
+		"username": target.Username,
+		"id":       target.Id,
+		"mode":     req.Value,
+	})
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+}

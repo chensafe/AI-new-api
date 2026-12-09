@@ -86,6 +86,64 @@ func TestGetStatusDoesNotExposePasskeyOrigins(t *testing.T) {
 	}
 }
 
+func TestGetStatusLimitsAdministrativeFieldsToAdmins(t *testing.T) {
+	originalOptionMap := common.OptionMap
+	originalServerAddress := system_setting.ServerAddress
+	originalVersion := common.Version
+	settings := system_setting.GetPasskeySettings()
+	originalPasskeySettings := *settings
+	t.Cleanup(func() {
+		common.OptionMap = originalOptionMap
+		system_setting.ServerAddress = originalServerAddress
+		common.Version = originalVersion
+		*settings = originalPasskeySettings
+	})
+	common.OptionMap = map[string]string{"SidebarModulesAdmin": "admin-only"}
+	system_setting.ServerAddress = "https://internal.example.com"
+	common.Version = "internal-version"
+	*settings = system_setting.PasskeySettings{Enabled: true, RPID: "example.com"}
+
+	for _, test := range []struct {
+		name    string
+		role    int
+		isAdmin bool
+	}{
+		{name: "anonymous"},
+		{name: "regular user", role: common.RoleCommonUser},
+		{name: "admin", role: common.RoleAdminUser, isAdmin: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(response)
+			context.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+			context.Writer.Header().Set("X-New-Api-Version", "internal-version")
+			if test.role != 0 {
+				context.Set("role", test.role)
+			}
+
+			GetStatus(context)
+
+			var payload struct {
+				Data map[string]any `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+			if test.isAdmin {
+				assert.Equal(t, "internal-version", response.Header().Get("X-New-Api-Version"))
+			} else {
+				assert.Empty(t, response.Header().Get("X-New-Api-Version"))
+			}
+			for _, key := range []string{"version", "server_address", "passkey_rp_ids", "SidebarModulesAdmin"} {
+				if test.isAdmin {
+					assert.Contains(t, payload.Data, key)
+				} else {
+					assert.NotContains(t, payload.Data, key)
+				}
+			}
+			assert.Equal(t, true, payload.Data["passkey_login"])
+		})
+	}
+}
+
 func passkeyDomainRequest(t *testing.T, path string, payload any, identity service.AuthIdentity, origin string, handler gin.HandlerFunc) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := common.Marshal(payload)

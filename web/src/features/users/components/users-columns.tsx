@@ -97,14 +97,16 @@ export function useUsersColumns(): ColumnDef<User>[] {
         header: t('Username'),
         cell: ({ row }) => {
           const username = row.getValue('username') as string
-          const displayName = row.original.display_name
+          const displayName = row.original.display_name?.trim()
           const remark = row.original.remark
+          // Show the person's name first and the login ID below it.
+          const primaryText = displayName || username
 
           return (
             <div className='flex min-w-[160px] flex-col gap-1'>
               <div className='flex items-center gap-2'>
                 <LongText className='max-w-[140px] text-sm font-normal'>
-                  {username}
+                  {primaryText}
                 </LongText>
                 {remark && (
                   <Tooltip>
@@ -130,7 +132,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
                   data-table-text='secondary'
                   className='text-muted-foreground max-w-[180px] text-xs font-normal'
                 >
-                  <LongText>{displayName}</LongText>
+                  <LongText>{username}</LongText>
                 </div>
               )}
             </div>

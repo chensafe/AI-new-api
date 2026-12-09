@@ -88,6 +88,8 @@ func GetStatus(c *gin.Context) {
 		"demo_site_enabled":             operation_setting.DemoSiteEnabled,
 		"self_use_mode_enabled":         operation_setting.SelfUseModeEnabled,
 		"register_enabled":              common.RegisterEnabled,
+		"unified_auth_enabled":          service.UnifiedAuthBaseURL != "",
+		"unified_auth_register_url":     service.UnifiedAuthRegisterURL,
 		"password_login_enabled":        common.PasswordLoginEnabled,
 		"password_register_enabled":     common.PasswordRegisterEnabled,
 		"default_use_auto_group":        setting.DefaultUseAutoGroup,
@@ -166,6 +168,14 @@ func GetStatus(c *gin.Context) {
 			})
 		}
 		data["custom_oauth_providers"] = providersInfo
+	}
+
+	if c.GetInt("role") < common.RoleAdminUser {
+		c.Writer.Header().Del("X-New-Api-Version")
+		delete(data, "version")
+		delete(data, "server_address")
+		delete(data, "passkey_rp_ids")
+		delete(data, "SidebarModulesAdmin")
 	}
 
 	c.JSON(http.StatusOK, gin.H{

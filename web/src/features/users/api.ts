@@ -172,6 +172,19 @@ export async function adjustUserQuota(
   return res.data
 }
 
+/** Update the tri-state override of the scheduled quota grant for one user. */
+export async function updateUserQuotaGrantMode(
+  id: number,
+  mode: number
+): Promise<ApiResponse<Partial<User>>> {
+  const res = await api.post('/api/user/manage', {
+    id,
+    action: 'quota_grant_mode',
+    value: mode,
+  })
+  return res.data
+}
+
 /**
  * Reset user's Passkey registration; requires an `admin.user.passkey.reset` proof
  */

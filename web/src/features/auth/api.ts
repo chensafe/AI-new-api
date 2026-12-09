@@ -86,6 +86,21 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
   }
 }
 
+// Student login via the unified authentication platform (server-side proxy)
+export async function studentLogin(
+  payload: StudentLoginPayload
+): Promise<LoginResponse> {
+  const turnstile = payload.turnstile ?? ''
+  const res = await api.post<LoginResponse>(
+    `/api/user/login/student?turnstile=${turnstile}`,
+    {
+      studentId: payload.studentId,
+      password: payload.password,
+    },
+    { skipAuthRefresh: true }
+  )
+  return res.data
+}
 // Two-factor authentication login
 export async function login2fa(payload: TwoFAPayload) {
   const res = await api.post<Login2FAResponse>('/api/user/login/2fa', payload, {

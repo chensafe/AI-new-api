@@ -843,6 +843,7 @@ export const STATIC_I18N_KEYS = [
   'Usage',
   'View your usage logs, statistics, tasks, and audit logs.',
   'Wallet',
+  'Balance',
   'View balance, top-up records, subscriptions, and referral information.',
   'Top up, pay for subscriptions, check in, and transfer referral rewards.',
   'Account security',

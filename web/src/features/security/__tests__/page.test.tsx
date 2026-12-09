@@ -172,8 +172,8 @@ describe('security page migration', () => {
       'Privacy',
     ])
     expect(
-      within(login).getByRole('button', { name: 'Change Password' })
-    ).toBeVisible()
+      within(login).getByRole('link', { name: 'Change Password' })
+    ).toHaveAttribute('href', 'https://1231ye546ts77.vicp.fun/')
     expect(within(login).getByText('Account Bindings')).toBeVisible()
     const verification = screen.getByRole('complementary', {
       name: 'Security verification',
@@ -222,25 +222,15 @@ describe('security page migration', () => {
     expect(screen.queryByText('Custom OAuth')).not.toBeInTheDocument()
   })
 
-  it('the password action opens the existing dialog by keyboard and Escape closes it', async () => {
-    const user = userEvent.setup()
+  it('the password action links to the external password management page', async () => {
     await renderPage()
-    const action = await screen.findByRole('button', {
+    const action = await screen.findByRole('link', {
       name: 'Change Password',
     })
-    action.focus()
-    await user.keyboard('{Enter}')
-    const dialog = await screen.findByRole('dialog', {
-      name: 'Change Password',
-    })
-    expect(within(dialog).getByLabelText('Current Password')).toBeVisible()
-    expect(
-      within(dialog).getByLabelText('New Password', { exact: true })
-    ).toBeVisible()
-    await user.keyboard('{Escape}')
-    await waitFor(() =>
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    )
+    expect(action).toHaveAttribute('href', 'https://1231ye546ts77.vicp.fun/')
+    expect(action).toHaveAttribute('target', '_blank')
+    expect(action).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('Profile retains preferences and no longer mounts security controls or requests', async () => {

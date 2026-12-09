@@ -72,6 +72,10 @@ export function CommonLogMobileCard<TData>(props: {
   const model = formatModelName(log)
   const config = getLogTypeConfig(log.type)
   const group = log.group || other?.group || ''
+  const displayName = log.display_name || log.username
+  const studentId = log.username
+  const userLabel =
+    displayName === studentId ? displayName : `${displayName} (${studentId})`
   const groupRatio =
     other?.user_group_ratio != null && other.user_group_ratio !== -1
       ? other.user_group_ratio
@@ -94,7 +98,7 @@ export function CommonLogMobileCard<TData>(props: {
     },
     user: {
       label: t('User'),
-      value: log.username,
+      value: displayName,
       visible: props.cells.has('user') && !!log.username,
       sensitive: true,
     },
@@ -239,6 +243,19 @@ export function CommonLogMobileCard<TData>(props: {
                   className='border-border/60 bg-muted/30 text-foreground max-w-full rounded-md border px-1.5 py-0.5 text-sm'
                 />
               )
+            } else if (id === 'user') {
+              fieldContent = (
+                <div className='flex min-w-0 flex-col'>
+                  <span className='text-foreground truncate text-sm'>
+                    {displayName}
+                  </span>
+                  {displayName !== studentId && (
+                    <span className='text-muted-foreground truncate text-xs'>
+                      {studentId}
+                    </span>
+                  )}
+                </div>
+              )
             }
             return (
               <div key={id} className='flex min-w-0 items-center gap-2'>
@@ -249,12 +266,12 @@ export function CommonLogMobileCard<TData>(props: {
                         className='text-[11px] font-semibold'
                         style={
                           context.sensitiveVisible
-                            ? getUserAvatarStyle(log.username)
+                            ? getUserAvatarStyle(displayName)
                             : undefined
                         }
                       >
                         {context.sensitiveVisible
-                          ? getUserAvatarFallback(log.username)
+                          ? getUserAvatarFallback(displayName)
                           : '•'}
                       </AvatarFallback>
                     </Avatar>
@@ -265,7 +282,7 @@ export function CommonLogMobileCard<TData>(props: {
                 {context.sensitiveVisible ? (
                   <Button
                     variant='ghost'
-                    aria-label={`${field.label}: ${field.value}`}
+                    aria-label={`${field.label}: ${id === 'user' ? userLabel : field.value}`}
                     aria-haspopup='dialog'
                     onClick={() => setSelectedField(id)}
                     className='text-foreground h-auto min-h-8 min-w-0 flex-1 shrink justify-start px-0 py-1 text-left text-sm font-normal'

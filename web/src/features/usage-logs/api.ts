@@ -17,7 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api, getFreshAuthHeaders, type ApiRequestConfig } from '@/lib/api'
-import { createServerError } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import type { UsageLog } from './data/schema'
 import { buildQueryParams } from './lib/query-params'
@@ -29,8 +32,10 @@ import type {
   GetLogStatsResponse,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
+  GetUserUsageResponse,
   TaskArtifactsResponse,
   UserInfo,
+  UserUsageSummary,
 } from './types'
 
 // ============================================================================
@@ -140,6 +145,18 @@ export async function exportLogs(
     throw createServerError(result)
   }
   return result.data?.count ?? 0
+}
+
+export async function exportUserUsage(
+  params: { start_timestamp: number; end_timestamp: number },
+  signal: AbortSignal
+): Promise<UserUsageSummary[]> {
+  const queryParams = buildQueryParams(params)
+  const res = await api.get<GetUserUsageResponse>(
+    `/api/log/export/users?${queryParams}`,
+    { signal }
+  )
+  return requireServerSuccess(res.data).data ?? []
 }
 
 export async function getUserInfo(

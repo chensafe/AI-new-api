@@ -20,18 +20,18 @@ import { Shield, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 
-import { ChangePasswordDialog } from './dialogs/change-password-dialog'
 import { DeleteAccountDialog } from './dialogs/delete-account-dialog'
+
+const PASSWORD_MANAGEMENT_URL = 'https://1231ye546ts77.vicp.fun/'
 
 type AccountActionCardProps = {
   action: 'password' | 'delete'
   username: string
   hasPassword?: boolean
-  onUpdate?: () => void
 }
 
 export function AccountActionCard(props: AccountActionCardProps) {
@@ -72,25 +72,27 @@ export function AccountActionCard(props: AccountActionCardProps) {
               {action.description}
             </p>
           </div>
-          <Button
-            type='button'
-            size='sm'
-            variant={props.action === 'delete' ? 'destructive' : 'outline'}
-            onClick={() => setOpen(true)}
-          >
-            {action.title}
-          </Button>
+          {props.action === 'password' ? (
+            <a
+              className={buttonVariants({ size: 'sm', variant: 'outline' })}
+              href={PASSWORD_MANAGEMENT_URL}
+              target='_blank'
+              rel='noopener noreferrer'
+            >
+              {action.title}
+            </a>
+          ) : (
+            <Button
+              type='button'
+              size='sm'
+              variant='destructive'
+              onClick={() => setOpen(true)}
+            >
+              {action.title}
+            </Button>
+          )}
         </div>
       </Card>
-      {props.action === 'password' && (
-        <ChangePasswordDialog
-          open={open}
-          onOpenChange={setOpen}
-          username={props.username}
-          hasPassword={props.hasPassword}
-          onSuccess={props.onUpdate}
-        />
-      )}
       {props.action === 'delete' && (
         <DeleteAccountDialog
           open={open}

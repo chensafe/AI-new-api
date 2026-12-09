@@ -145,6 +145,12 @@ func InitOptionMap() {
 	common.OptionMap["TurnstileSecretKey"] = ""
 	common.OptionMap["QuotaForNewUser"] = strconv.Itoa(common.QuotaForNewUser)
 	common.OptionMap["QuotaForInviter"] = strconv.Itoa(common.QuotaForInviter)
+
+	common.OptionMap["QuotaGrantEnabled"] = strconv.FormatBool(common.QuotaGrantEnabled)
+	common.OptionMap["QuotaGrantPeriod"] = common.QuotaGrantPeriod
+	common.OptionMap["QuotaGrantAmount"] = strconv.Itoa(common.QuotaGrantAmount)
+	common.OptionMap["QuotaGrantClearZero"] = strconv.FormatBool(common.QuotaGrantClearZero)
+	common.OptionMap["QuotaGrantLastRunTime"] = strconv.FormatInt(common.QuotaGrantLastRunTime, 10)
 	common.OptionMap["QuotaForInvitee"] = strconv.Itoa(common.QuotaForInvitee)
 	common.OptionMap["QuotaRemindEnabled"] = strconv.FormatBool(common.QuotaRemindEnabled)
 	common.OptionMap["QuotaRemindThreshold"] = strconv.Itoa(common.QuotaRemindThreshold)
@@ -270,6 +276,19 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
+	}
+	if key == "QuotaGrantPeriod" {
+		switch value {
+		case "daily", "weekly", "monthly":
+		default:
+			return common.NewMessage("Invalid quota grant period")
+		}
+	}
+	if key == "QuotaGrantAmount" {
+		amount, err := strconv.Atoi(value)
+		if err != nil || amount < 0 || amount > common.MaxWalletQuota {
+			return common.NewMessage("Invalid quota grant amount")
+		}
 	}
 	return nil
 }
@@ -400,7 +419,7 @@ func updateOptionMap(key string, value string) (err error) {
 			common.ImageDownloadPermission = intValue
 		}
 	}
-	if strings.HasSuffix(key, "Enabled") || key == "DefaultCollapseSidebar" || key == "DefaultUseAutoGroup" || key == "SMTPForceAuthLogin" || key == "SMTPInsecureSkipVerify" {
+	if strings.HasSuffix(key, "Enabled") || key == "QuotaGrantClearZero" || key == "DefaultCollapseSidebar" || key == "DefaultUseAutoGroup" || key == "SMTPForceAuthLogin" || key == "SMTPInsecureSkipVerify" {
 		boolValue := value == "true"
 		switch key {
 		case "PasswordRegisterEnabled":
@@ -429,6 +448,10 @@ func updateOptionMap(key string, value string) (err error) {
 			common.AutomaticDisableChannelEnabled = boolValue
 		case "AutomaticEnableChannelEnabled":
 			common.AutomaticEnableChannelEnabled = boolValue
+		case "QuotaGrantEnabled":
+			common.QuotaGrantEnabled = boolValue
+		case "QuotaGrantClearZero":
+			common.QuotaGrantClearZero = boolValue
 		case "QuotaRemindEnabled":
 			common.QuotaRemindEnabled = boolValue
 		case "LogConsumeEnabled":
@@ -643,6 +666,15 @@ func updateOptionMap(key string, value string) (err error) {
 		common.QuotaForInvitee, _ = strconv.Atoi(value)
 	case "QuotaRemindThreshold":
 		common.QuotaRemindThreshold, _ = strconv.Atoi(value)
+	case "QuotaGrantPeriod":
+		switch value {
+		case "daily", "weekly", "monthly":
+			common.QuotaGrantPeriod = value
+		}
+	case "QuotaGrantAmount":
+		common.QuotaGrantAmount, _ = strconv.Atoi(value)
+	case "QuotaGrantLastRunTime":
+		common.QuotaGrantLastRunTime, _ = strconv.ParseInt(value, 10, 64)
 	case "PreConsumedQuota":
 		common.PreConsumedQuota, _ = strconv.Atoi(value)
 	case "ModelRequestRateLimitCount":

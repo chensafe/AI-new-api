@@ -724,3 +724,22 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 		})
 	}
 }
+
+func TestManageUserQuotaGrantModePersistsWithoutStepUpProof(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	user := model.User{
+		Username: "grant-mode-user", Password: "password", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default",
+	}
+	require.NoError(t, db.Create(&user).Error)
+
+	recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"quota_grant_mode","value":2}`, user.Id))
+	assert.Equal(t, http.StatusOK, recorder.Code)
+
+	var updated model.User
+	require.NoError(t, db.First(&updated, user.Id).Error)
+	assert.Equal(t, model.QuotaGrantModeForceOff, updated.QuotaGrantMode)
+
+	recorder = performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"quota_grant_mode","value":9}`, user.Id))
+	assert.Contains(t, recorder.Body.String(), `"success":false`)
+}

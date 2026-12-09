@@ -144,6 +144,29 @@ describe('shared status query deduplication', () => {
     }
   )
 
+  test('does not persist admin-only status fields in the shared local cache', async () => {
+    const queryClient = createQueryClient()
+    const adminStatus = {
+      system_name: 'admin view',
+      version: 'internal-version',
+      server_address: 'https://internal.example.com',
+      passkey_rp_ids: ['internal.example.com'],
+      SidebarModulesAdmin: 'admin-only',
+    }
+    apiClient.get = async () => ({
+      data: { success: true, data: adminStatus },
+    })
+
+    await ensureStatus(queryClient)
+
+    expect(
+      queryClient.getQueryData<Record<string, unknown>>(STATUS_QUERY_KEY)
+    ).toMatchObject(adminStatus)
+    expect(JSON.parse(window.localStorage.getItem('status') ?? '{}')).toEqual({
+      system_name: 'admin view',
+    })
+  })
+
   test('resolves a later consumer from the warm cache without a second request', async () => {
     stubStatusEndpoint('warm')
     const queryClient = createQueryClient()

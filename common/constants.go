@@ -130,6 +130,12 @@ var TelegramBotName = ""
 var QuotaForNewUser = 0
 var QuotaForInviter = 0
 var QuotaForInvitee = 0
+
+var QuotaGrantEnabled = false
+var QuotaGrantPeriod = "monthly"
+var QuotaGrantAmount = 0
+var QuotaGrantClearZero = false
+var QuotaGrantLastRunTime = int64(0)
 var ChannelDisableThreshold = 5.0
 var AutomaticDisableChannelEnabled = false
 var AutomaticEnableChannelEnabled = false

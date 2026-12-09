@@ -143,7 +143,7 @@ export function ExportLogsDialog() {
       onOpenChange={handleOpenChange}
       trigger={
         <Button type='button' variant='outline'>
-          {t('Export')}
+          {t('Export logs')}
         </Button>
       }
       title={t('Export logs')}

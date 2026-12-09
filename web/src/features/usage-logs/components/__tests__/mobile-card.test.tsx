@@ -40,6 +40,7 @@ const log = usageLogSchema.parse({
   content: '',
   model_name: longName,
   username: 'production-admin',
+  display_name: 'Production Admin',
   channel: 372,
   channel_name: longName,
   token_name: 'backend-production-token',
@@ -197,12 +198,22 @@ it('hides sensitive names and disables full-text inspection when privacy is enab
   renderLogs()
   await user.click(screen.getByRole('button', { name: 'Hide sensitive data' }))
   expect(screen.queryByText('production-admin')).not.toBeInTheDocument()
+  expect(screen.queryByText('Production Admin')).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: /Channel:/ })
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: /Token:/ })
   ).not.toBeInTheDocument()
+})
+
+it('shows the display name above the student ID in mobile metadata', () => {
+  renderLogs()
+  const user = screen.getByRole('button', {
+    name: 'User: Production Admin (production-admin)',
+  })
+  expect(within(user).getByText('Production Admin')).toBeVisible()
+  expect(within(user).getByText('production-admin')).toBeVisible()
 })
 
 it('respects hidden columns and omits admin fields in the self view', () => {
