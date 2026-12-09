@@ -55,6 +55,8 @@ const headerNavSchema = z.object({
   pricingRequireAuth: z.boolean(),
   rankingsEnabled: z.boolean(),
   rankingsRequireAuth: z.boolean(),
+  projectsEnabled: z.boolean(),
+  projectsRequireAuth: z.boolean(),
   docs: z.boolean(),
   about: z.boolean(),
 })
@@ -89,6 +91,14 @@ const toFormValues = (config: HeaderNavModulesConfig): HeaderNavFormValues => ({
     config.rankings?.requireAuth === undefined
       ? HEADER_NAV_DEFAULT.rankings.requireAuth
       : Boolean(config.rankings.requireAuth),
+  projectsEnabled:
+    config.projects?.enabled === undefined
+      ? HEADER_NAV_DEFAULT.projects.enabled
+      : Boolean(config.projects.enabled),
+  projectsRequireAuth:
+    config.projects?.requireAuth === undefined
+      ? HEADER_NAV_DEFAULT.projects.requireAuth
+      : Boolean(config.projects.requireAuth),
   docs:
     config.docs === undefined ? HEADER_NAV_DEFAULT.docs : Boolean(config.docs),
   about:
@@ -130,6 +140,11 @@ export function HeaderNavigationSection({
         ...(config.rankings ?? HEADER_NAV_DEFAULT.rankings),
         enabled: values.rankingsEnabled,
         requireAuth: values.rankingsRequireAuth,
+      },
+      projects: {
+        ...(config.projects ?? HEADER_NAV_DEFAULT.projects),
+        enabled: values.projectsEnabled,
+        requireAuth: values.projectsRequireAuth,
       },
     }
 
@@ -178,7 +193,10 @@ export function HeaderNavigationSection({
   const accessModules: Array<{
     enabledKey: keyof HeaderNavFormValues
     requireAuthKey: keyof HeaderNavFormValues
-    requireAuthDependsOn: 'pricingEnabled' | 'rankingsEnabled'
+    requireAuthDependsOn:
+      | 'pricingEnabled'
+      | 'rankingsEnabled'
+      | 'projectsEnabled'
     title: string
     description: string
     requireAuthTitle: string
@@ -204,6 +222,17 @@ export function HeaderNavigationSection({
       requireAuthTitle: t('Require login to view rankings'),
       requireAuthDescription: t(
         'Visitors must authenticate before accessing the rankings page.'
+      ),
+    },
+    {
+      enabledKey: 'projectsEnabled',
+      requireAuthKey: 'projectsRequireAuth',
+      requireAuthDependsOn: 'projectsEnabled',
+      title: t('Project Square'),
+      description: t('Public project discovery and collaboration.'),
+      requireAuthTitle: t('Require login to view projects'),
+      requireAuthDescription: t(
+        'Visitors must authenticate before browsing the project square.'
       ),
     },
   ]

@@ -60,7 +60,7 @@ func seedExportLogs(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, now int64) {
 		{Id: 2, Username: "bob", DisplayName: "Bob Li", Password: "test-password", AffCode: "aff-bob"},
 	}).Error)
 	logs := []model.Log{
-		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, PromptTokens: 10, CompletionTokens: 2, RequestId: "a-1", Other: `{"admin_info":{"use_channel":["9"]}}`},
+		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, PromptTokens: 10, CompletionTokens: 2, RequestId: "a-1", Other: `{"admin_info":{"use_channel":["9"]},"is_model_mapped":true,"upstream_model_name":"upstream-private","response_model":{"returned_model":"response-private"}}`},
 		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, PromptTokens: 20, CompletionTokens: 4, RequestId: "b-1", Other: `{"cache_tokens":7,"total_tokens":30}`},
 		{UserId: 1, Username: "alice", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2"},
 		{UserId: 1, Username: "alice", CreatedAt: now - 400*24*3600, Type: model.LogTypeConsume, ModelName: "gpt-a", RequestId: "a-old"},
@@ -142,6 +142,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			listed := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, query)[0]
 			require.Equal(t, true, listed["success"])
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
+			ownItems := listed["data"].(map[string]any)["items"].([]any)
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
 			require.Equal(t, true, listed["success"])
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
@@ -162,6 +163,18 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "primary", all[2]["channel_name"])
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
+
+			root := callLogHandler(t, GetAllLogs, 3, common.RoleRootUser, query+"&username=alice")[0]
+			require.Equal(t, true, root["success"])
+			rootItems := root["data"].(map[string]any)["items"].([]any)
+			for _, row := range []map[string]any{ownItems[1].(map[string]any), listedItems[1].(map[string]any), rootItems[1].(map[string]any), own[1], all[2]} {
+				assert.Equal(t, "gpt-a", row["model_name"])
+				other, err := common.StrToMap(row["other"].(string))
+				require.NoError(t, err)
+				assert.NotContains(t, other, "upstream_model_name")
+				assert.NotContains(t, other, "response_model")
+				assert.NotContains(t, other, "is_model_mapped")
+			}
 
 			usage := callLogHandler(t, ExportUserUsage, 3, common.RoleAdminUser, query)
 			require.Len(t, usage, 1)

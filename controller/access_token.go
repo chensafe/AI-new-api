@@ -386,7 +386,35 @@ func GetAuditLogs(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	page.SetItems(logs)
+	userIDs := make([]int, 0, len(logs))
+	seen := make(map[int]struct{}, len(logs))
+	for _, log := range logs {
+		if _, ok := seen[log.UserId]; log.UserId > 0 && !ok {
+			userIDs = append(userIDs, log.UserId)
+			seen[log.UserId] = struct{}{}
+		}
+	}
+	// Users and audit logs may be stored in different databases.
+	displayNames := make(map[int]string, len(userIDs))
+	if len(userIDs) > 0 {
+		var users []model.User
+		if err := model.DB.Select("id", "display_name").Where("id IN ?", userIDs).Find(&users).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		for _, user := range users {
+			displayNames[user.Id] = strings.TrimSpace(user.DisplayName)
+		}
+	}
+	type auditLogItem struct {
+		*model.AuditLog
+		DisplayName string `json:"display_name,omitempty"`
+	}
+	items := make([]auditLogItem, 0, len(logs))
+	for _, log := range logs {
+		items = append(items, auditLogItem{AuditLog: log, DisplayName: displayNames[log.UserId]})
+	}
+	page.SetItems(items)
 	page.SetTotal(int(total))
 	common.ApiSuccess(c, page)
 }

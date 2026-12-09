@@ -23,6 +23,7 @@ import {
   CreditCard,
   FileText,
   FlaskConical,
+  FolderGit2,
   Gift,
   Key,
   LayoutDashboard,
@@ -33,6 +34,7 @@ import {
   ServerCog,
   Settings,
   ShieldCheck,
+  Tags,
   Ticket,
   User,
   Users,
@@ -147,6 +149,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Users'),
             url: '/users',
             icon: Users,
+          },
+          {
+            title: t('Projects'),
+            url: '/projects/manage',
+            icon: FolderGit2,
+          },
+          {
+            title: t('Project Categories'),
+            url: '/projects/manage/categories',
+            icon: Tags,
           },
           {
             title: t('Redemption Codes'),

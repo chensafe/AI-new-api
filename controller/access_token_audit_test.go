@@ -629,6 +629,55 @@ func TestAuditIsolationVisibilityAndFailureContracts(t *testing.T) {
 	assert.Equal(t, model.AccessTokenFingerprint(pat), status.TokenRef)
 }
 
+func TestAuditLogsReturnDisplayNameForHistoricalEntries(t *testing.T) {
+	for _, tc := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "AUDIT_MYSQL_DSN"}, {"postgres", "AUDIT_POSTGRES_DSN"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
+			if tc.env != "" && dsn == "" {
+				t.Skip(tc.env + " is not configured")
+			}
+			db, _ := newAuditTestDatabase(t, tc.kind, dsn)
+			logDB, _ := newAuditTestDatabase(t, tc.kind, dsn)
+			previousDB, previousLogDB := model.DB, model.LOG_DB
+			previousLogType := common.LogDatabaseType()
+			model.DB, model.LOG_DB = db, logDB
+			common.SetLogDatabaseType(common.DatabaseType(tc.kind))
+			t.Cleanup(func() {
+				model.DB, model.LOG_DB = previousDB, previousLogDB
+				common.SetLogDatabaseType(previousLogType)
+			})
+			require.NoError(t, db.AutoMigrate(&model.User{}))
+			require.NoError(t, model.MigrateAuditLogs())
+			student := model.User{Username: "2206120215", DisplayName: "张同学", AffCode: "audit-student"}
+			require.NoError(t, db.Create(&student).Error)
+			model.RecordAuditLog(nil, model.AuditLog{EventId: "old-student", UserId: student.Id, Username: student.Username, ActorRole: common.RoleCommonUser, CreatedAt: 100})
+			model.RecordAuditLog(nil, model.AuditLog{EventId: "removed-student", UserId: student.Id + 1, Username: "2206120216", ActorRole: common.RoleCommonUser, CreatedAt: 101})
+			router := gin.New()
+			router.GET("/api/audit", func(c *gin.Context) {
+				c.Set("role", common.RoleRootUser)
+				GetAuditLogs(c)
+			})
+			response := auditRequest(router, "GET", "/api/audit", "")
+			var result struct {
+				Success bool
+				Data    struct {
+					Items []struct {
+						Username    string `json:"username"`
+						DisplayName string `json:"display_name"`
+					}
+				}
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			require.Len(t, result.Data.Items, 2)
+			assert.Equal(t, "2206120216", result.Data.Items[0].Username)
+			assert.Empty(t, result.Data.Items[0].DisplayName)
+			assert.Equal(t, "2206120215", result.Data.Items[1].Username)
+			assert.Equal(t, "张同学", result.Data.Items[1].DisplayName)
+		})
+	}
+}
+
 func TestAuditRoleVisibilityAndPermissions(t *testing.T) {
 	admin, pat := setupAccessTokenAudit(t)
 	rootToken := "root-audit-token"

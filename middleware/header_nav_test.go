@@ -90,6 +90,14 @@ func TestHeaderNavModuleAuthAllowsDefaultPublicAccess(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code)
 }
 
+func TestHeaderNavModuleAuthAllowsDefaultProjectAccess(t *testing.T) {
+	withHeaderNavModules(t, "")
+
+	recorder := performHeaderNavRequest(t, HeaderNavModuleAuth("projects"), false)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+}
+
 func TestHeaderNavModuleAuthRejectsDisabledPricing(t *testing.T) {
 	raw := `{"pricing":{"enabled":false,"requireAuth":false}}`
 	withHeaderNavModules(t, raw)
@@ -179,6 +187,77 @@ func TestHeaderNavModuleAuthRequiresLoginForPricing(t *testing.T) {
 	recorder := performHeaderNavRequest(t, HeaderNavModuleAuth("pricing"), false)
 
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+}
+
+func TestHeaderNavModuleAuthSkipsReauthenticationForAuthenticatedContext(t *testing.T) {
+	for _, testCase := range []struct {
+		name       string
+		module     string
+		options    string
+		token      string
+		role       int
+		wantStatus int
+	}{
+		{
+			name:       "public module with invalid credential",
+			module:     "projects",
+			options:    `{"projects":{"enabled":true,"requireAuth":false}}`,
+			token:      "invalid",
+			role:       common.RoleCommonUser,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "login required module",
+			module:     "projects",
+			options:    `{"projects":{"enabled":true,"requireAuth":true}}`,
+			role:       common.RoleCommonUser,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "disabled module still rejected",
+			module:     "projects",
+			options:    `{"projects":{"enabled":false,"requireAuth":false}}`,
+			role:       common.RoleCommonUser,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "existing root keeps disabled pricing access",
+			module:     "pricing",
+			options:    `{"pricing":{"enabled":false,"requireAuth":false}}`,
+			token:      "invalid",
+			role:       common.RoleRootUser,
+			wantStatus: http.StatusOK,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			withHeaderNavModules(t, testCase.options)
+			gin.SetMode(gin.TestMode)
+			handled := false
+			router := gin.New()
+			router.GET(
+				"/api/"+testCase.module,
+				func(c *gin.Context) {
+					c.Set("id", 42)
+					c.Set("role", testCase.role)
+					c.Next()
+				},
+				HeaderNavModuleAuth(testCase.module),
+				func(c *gin.Context) {
+					handled = true
+					c.JSON(http.StatusOK, gin.H{"success": true})
+				},
+			)
+			request := httptest.NewRequest(http.MethodGet, "/api/"+testCase.module, nil)
+			if testCase.token != "" {
+				request.Header.Set("Authorization", "Bearer "+testCase.token)
+			}
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+
+			assert.Equal(t, testCase.wantStatus, recorder.Code)
+			assert.Equal(t, testCase.wantStatus == http.StatusOK, handled)
+		})
+	}
 }
 
 func TestHeaderNavModuleAuthRequiresLoginForRankings(t *testing.T) {

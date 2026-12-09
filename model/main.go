@@ -329,6 +329,12 @@ func migrateDB() error {
 	if err := migratePrefillGroupUniqueness(DB); err != nil {
 		return err
 	}
+	if err := migrateProjectCategoryNameKey(DB); err != nil {
+		return err
+	}
+	if err := migrateProjectSearchFields(DB); err != nil {
+		return err
+	}
 	// Migrate price_amount column from float/double to decimal for existing tables
 	migrateSubscriptionPlanPriceAmount()
 	// Migrate model_limits column from varchar to text for existing tables
@@ -343,6 +349,12 @@ func migrateDB() error {
 		&Channel{},
 		&Token{},
 		&User{},
+		&ProjectCategory{},
+		&Project{},
+		&ProjectMember{},
+		&ProjectImage{},
+		&ProjectImageUpload{},
+		&ProjectLike{},
 		&UserSession{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},

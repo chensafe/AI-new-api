@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
-import { Bell, Megaphone } from 'lucide-react'
+import { Bell, Megaphone, UserPlus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { RichContent } from '@/components/rich-content'
@@ -56,10 +56,12 @@ interface NotificationPopoverProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   unreadCount: number
-  activeTab: 'notice' | 'announcements'
-  onTabChange: (tab: 'notice' | 'announcements') => void
+  activeTab: 'notice' | 'announcements' | 'projectInvitations'
+  onTabChange: (tab: 'notice' | 'announcements' | 'projectInvitations') => void
   notice: string
   announcements: AnnouncementItem[]
+  projectInvitations?: React.ReactNode
+  showProjectInvitations?: boolean
   loading: boolean
   className?: string
 }
@@ -298,6 +300,8 @@ export function NotificationPopover({
   onTabChange,
   notice,
   announcements,
+  projectInvitations,
+  showProjectInvitations = false,
   loading,
   className,
 }: NotificationPopoverProps) {
@@ -341,7 +345,12 @@ export function NotificationPopover({
           value={activeTab}
           onValueChange={onTabChange as (value: string) => void}
         >
-          <TabsList className='grid w-full grid-cols-2'>
+          <TabsList
+            className={cn(
+              'grid w-full',
+              showProjectInvitations ? 'grid-cols-3' : 'grid-cols-2'
+            )}
+          >
             <TabsTrigger value='notice' className='gap-1.5'>
               <Bell className='size-3.5' />
               {t('Notice')}
@@ -350,6 +359,12 @@ export function NotificationPopover({
               <Megaphone className='size-3.5' />
               {t('Timeline')}
             </TabsTrigger>
+            {showProjectInvitations ? (
+              <TabsTrigger value='projectInvitations' className='gap-1.5'>
+                <UserPlus className='size-3.5' />
+                {t('Invitations')}
+              </TabsTrigger>
+            ) : null}
           </TabsList>
 
           <TabsContent value='notice' className='mt-2'>
@@ -363,6 +378,11 @@ export function NotificationPopover({
               t={t}
             />
           </TabsContent>
+          {showProjectInvitations ? (
+            <TabsContent value='projectInvitations' className='mt-2'>
+              {projectInvitations}
+            </TabsContent>
+          ) : null}
         </Tabs>
 
         <div className='flex justify-end'>

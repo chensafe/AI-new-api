@@ -59,7 +59,7 @@ func TestGrantQuotaToAllCommonUsersAccumulatesAndSkipsAdmins(t *testing.T) {
 		4: {role: common.RoleRootUser},
 	})
 
-	granted, err := GrantQuotaToAllCommonUsers(1000, false, true)
+	granted, err := GrantQuotaToAllCommonUsers(1000, false, true, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, granted)
 	assert.Equal(t, 1500, loadQuota(t, 1))
@@ -72,7 +72,7 @@ func TestGrantQuotaToAllCommonUsersClearsExistingQuota(t *testing.T) {
 	resetQuotaGrantUsers(t)
 	seedQuotaGrantUsers(t, map[int]quotaGrantSeed{1: {quota: 5000}, 2: {quota: 0}})
 
-	granted, err := GrantQuotaToAllCommonUsers(800, true, true)
+	granted, err := GrantQuotaToAllCommonUsers(800, true, true, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, granted)
 	assert.Equal(t, 800, loadQuota(t, 1), "clear-zero replaces the remaining balance")
@@ -83,7 +83,7 @@ func TestGrantQuotaToAllCommonUsersCapsAtWalletLimit(t *testing.T) {
 	resetQuotaGrantUsers(t)
 	seedQuotaGrantUsers(t, map[int]quotaGrantSeed{1: {quota: common.MaxWalletQuota - 100}})
 
-	_, err := GrantQuotaToAllCommonUsers(1000, false, true)
+	_, err := GrantQuotaToAllCommonUsers(1000, false, true, 0)
 	require.NoError(t, err)
 	assert.Equal(t, common.MaxWalletQuota, loadQuota(t, 1))
 }
@@ -93,7 +93,7 @@ func TestGrantQuotaToAllCommonUsersIgnoresNonPositiveAmount(t *testing.T) {
 	seedQuotaGrantUsers(t, map[int]quotaGrantSeed{1: {}})
 
 	for _, amount := range []int{0, -10} {
-		granted, err := GrantQuotaToAllCommonUsers(amount, false, true)
+		granted, err := GrantQuotaToAllCommonUsers(amount, false, true, 0)
 		require.NoError(t, err)
 		assert.Equal(t, 0, granted)
 	}
@@ -104,7 +104,7 @@ func TestGrantQuotaToAllCommonUsersWritesFlowLog(t *testing.T) {
 	resetQuotaGrantUsers(t)
 	seedQuotaGrantUsers(t, map[int]quotaGrantSeed{1: {}})
 
-	_, err := GrantQuotaToAllCommonUsers(1000, false, true)
+	_, err := GrantQuotaToAllCommonUsers(1000, false, true, 0)
 	require.NoError(t, err)
 
 	var logs []Log
@@ -121,7 +121,7 @@ func TestGrantQuotaRespectsPerUserOverridesWhenGlobalDisabled(t *testing.T) {
 		3: {quota: 0, mode: QuotaGrantModeForceOff},
 	})
 
-	granted, err := GrantQuotaToAllCommonUsers(1000, false, false)
+	granted, err := GrantQuotaToAllCommonUsers(1000, false, false, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, granted)
 	assert.Equal(t, 0, loadQuota(t, 1), "follow-global stays off while the global switch is off")
@@ -137,7 +137,7 @@ func TestGrantQuotaRespectsPerUserOverridesWhenGlobalEnabled(t *testing.T) {
 		3: {quota: 0, mode: QuotaGrantModeForceOff},
 	})
 
-	granted, err := GrantQuotaToAllCommonUsers(1000, false, true)
+	granted, err := GrantQuotaToAllCommonUsers(1000, false, true, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, granted)
 	assert.Equal(t, 1000, loadQuota(t, 1))

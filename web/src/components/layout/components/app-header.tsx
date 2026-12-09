@@ -21,9 +21,14 @@ import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
+import { ProjectInvitationsPanel } from '@/features/projects/components/project-invitations-panel'
+import { useProjectInvitationsQuery } from '@/features/projects/hooks/use-project-invitations'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useNotifications } from '@/hooks/use-notifications'
+import { useStatus } from '@/hooks/use-status'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { getModuleAccessFromStatus } from '@/lib/nav-modules'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
@@ -110,6 +115,20 @@ export function AppHeader({
 
   // Notifications hook
   const notifications = useNotifications()
+  const user = useAuthStore((state) => state.auth.user)
+  const { status } = useStatus()
+  const showProjectInvitations = Boolean(
+    user &&
+    getModuleAccessFromStatus(
+      status as Record<string, unknown> | null,
+      'projects'
+    ).enabled
+  )
+  const projectInvitations = useProjectInvitationsQuery(
+    user?.id,
+    showProjectInvitations
+  )
+  const projectInvitationCount = projectInvitations.data?.length ?? 0
 
   return (
     <Header>
@@ -136,11 +155,18 @@ export function AppHeader({
             <NotificationPopover
               open={notifications.popoverOpen}
               onOpenChange={notifications.setPopoverOpen}
-              unreadCount={notifications.unreadCount}
+              unreadCount={notifications.unreadCount + projectInvitationCount}
               activeTab={notifications.activeTab}
               onTabChange={notifications.setActiveTab}
               notice={notifications.notice}
               announcements={notifications.announcements}
+              showProjectInvitations={showProjectInvitations}
+              projectInvitations={
+                <ProjectInvitationsPanel
+                  invitations={projectInvitations.data ?? []}
+                  loading={projectInvitations.isLoading}
+                />
+              }
               loading={notifications.loading}
             />
           )}

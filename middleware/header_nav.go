@@ -104,9 +104,13 @@ func parseHeaderNavBool(value any, fallback bool) bool {
 func HeaderNavModuleAuth(module string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		access := getHeaderNavAccess(module)
+		authenticated := c.GetInt("id") > 0
 		if !access.Enabled {
 			// Keep root pricing management available without reopening the public model square.
-			if module == "pricing" && c.GetHeader("Authorization") != "" {
+			if authenticated && module == "pricing" && c.GetInt("role") >= common.RoleRootUser {
+				return
+			}
+			if !authenticated && module == "pricing" && c.GetHeader("Authorization") != "" {
 				RootAuth()(c)
 				return
 			}
@@ -115,6 +119,10 @@ func HeaderNavModuleAuth(module string) gin.HandlerFunc {
 				"message": fmt.Sprintf("%s is disabled", module),
 			})
 			c.Abort()
+			return
+		}
+
+		if authenticated {
 			return
 		}
 

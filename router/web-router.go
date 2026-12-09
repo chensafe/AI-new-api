@@ -3,11 +3,13 @@ package router
 import (
 	"embed"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 )
@@ -38,6 +40,18 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 		func(c *gin.Context) {
 			if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
 				controller.RelayNotFound(c)
+				return
+			}
+			path := strings.TrimRight(c.Request.URL.Path, "/")
+			if (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) &&
+				(path == "/sign-up" || path == "/register") && service.UnifiedAuthBaseURL != "" {
+				c.Header("Cache-Control", "no-store")
+				target, err := url.Parse(service.UnifiedAuthRegisterURL)
+				if err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil {
+					c.Redirect(http.StatusFound, "/sign-in")
+					return
+				}
+				c.Redirect(http.StatusFound, target.String())
 				return
 			}
 			c.Header("Cache-Control", "no-cache")

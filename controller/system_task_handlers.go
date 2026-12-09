@@ -21,6 +21,26 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
+	service.RegisterSystemTaskHandler(projectImageCleanupHandler{})
+}
+
+type projectImageCleanupHandler struct{}
+
+func (projectImageCleanupHandler) Type() string { return model.SystemTaskTypeProjectImageCleanup }
+
+func (projectImageCleanupHandler) Enabled() bool { return true }
+
+func (projectImageCleanupHandler) Interval() time.Duration { return time.Hour }
+
+func (projectImageCleanupHandler) NewPayload() any { return nil }
+
+func (projectImageCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	result, err := service.CleanupOrphanProjectImages(ctx)
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, result, nil)
 }
 
 // channelTestHandler runs the scheduled "test all channels" job. Enablement and

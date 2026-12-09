@@ -240,6 +240,48 @@ it.each([false, true])(
   }
 )
 
+it('shows the display name in the audit table and falls back to the logged username', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 2,
+        items: [
+          {
+            event_id: 'student-login',
+            created_at: 1788600600,
+            username: '2206120215',
+            display_name: '张同学',
+            category: 'login',
+            success: true,
+          },
+          {
+            event_id: 'older-login',
+            created_at: 1788600500,
+            username: 'former-account',
+            category: 'login',
+            success: true,
+          },
+        ],
+      },
+    },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogViewer scope='all' />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByRole('cell', { name: '张同学' })).toBeVisible()
+  expect(
+    screen.getByRole('columnheader', { name: 'Display Name' })
+  ).toBeVisible()
+  expect(screen.getByRole('cell', { name: 'former-account' })).toBeVisible()
+  expect(screen.queryByRole('cell', { name: '2206120215' })).toBeNull()
+})
+
 it('uses the shared log toolbar and opens details in a keyboard-accessible dialog without expanding the row', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {

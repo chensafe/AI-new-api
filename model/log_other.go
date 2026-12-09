@@ -266,6 +266,14 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 		}
 	}
 
+	// Keep model routing diagnostics in storage, not in usage-log responses or exports.
+	for _, key := range []string{"is_model_mapped", "upstream_model_name", "response_model"} {
+		if _, exists := values[key]; exists {
+			delete(values, key)
+			changed = true
+		}
+	}
+
 	if !changed {
 		return value
 	}
