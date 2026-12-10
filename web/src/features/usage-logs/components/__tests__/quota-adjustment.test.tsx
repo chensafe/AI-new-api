@@ -225,5 +225,11 @@ describe('quota adjustment log localization', () => {
       renderAuditContent({ op: { action: 'unknown', params: {} } }, i18n.t)
     ).toBeNull()
     expect(renderAuditContent({}, i18n.t)).toBeNull()
+    expect(
+      renderAuditContent(
+        { op: { action: 'security.login_ip_temporarily_blocked', params: {} } },
+        i18n.t
+      )
+    ).toBe('Temporarily blocked an IP for suspected login abuse')
   })
 })

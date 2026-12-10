@@ -473,6 +473,8 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'user.email_binding_resend': 'Email confirmation code resend',
 
   login: 'Logged in successfully via {{method}}',
+  'security.login_ip_temporarily_blocked':
+    'Temporarily blocked an IP for suspected login abuse',
   // User management
   'user.create': 'Created user {{username}} (role {{role}})',
   'user.update': 'Updated user {{username}} (ID: {{id}})',

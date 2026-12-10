@@ -139,3 +139,55 @@ ORDER BY index_column.ordinal_position
 		})
 	}
 }
+
+func TestUnknownSecurityAuditEventsAreVisibleToAdministrators(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var dialector gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				dialector = sqlite.Open(t.TempDir() + "/audit-security.db")
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				dialector = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				dialector = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(dialector, &gorm.Config{})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			previousDB, previousType := LOG_DB, common.LogDatabaseType()
+			LOG_DB = db
+			common.SetLogDatabaseType(common.DatabaseType(dialect))
+			t.Cleanup(func() {
+				LOG_DB = previousDB
+				common.SetLogDatabaseType(previousType)
+				assert.NoError(t, db.Migrator().DropTable(&AuditLog{}))
+				assert.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(&AuditLog{}))
+			require.NoError(t, db.Create(&AuditLog{
+				EventId: "system-security-event", ActorRole: 0, Username: "security-system",
+				Category: AuditCategorySecurity, Action: "security.login_ip_temporarily_blocked",
+			}).Error)
+			require.NoError(t, db.Create(&AuditLog{
+				EventId: "ordinary-user-event", ActorRole: common.RoleCommonUser, Username: "regular-user",
+				Category: AuditCategoryOperation, Action: "user.update",
+			}).Error)
+
+			logs, total, err := GetAuditLogs(AuditLogFilter{Category: AuditCategorySecurity}, 0, 10, common.RoleAdminUser)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, total)
+			require.Len(t, logs, 1)
+			assert.Equal(t, "security-system", logs[0].Username)
+		})
+	}
+}

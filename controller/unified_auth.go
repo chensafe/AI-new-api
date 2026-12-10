@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -57,6 +58,7 @@ func StudentUnifiedLogin(c *gin.Context) {
 
 // unifiedStudentLoginFlow 完成统一认证登录：平台换取身份 → 查找/创建本地学生账号 → 建立会话。
 func unifiedStudentLoginFlow(c *gin.Context, studentId string, password string) {
+	middleware.TrackLoginIPAbuseAccount(c, "student:"+studentId)
 	c.Set("login_method", "unified_student")
 
 	token, name, err := service.UnifiedStudentLogin(studentId, password)

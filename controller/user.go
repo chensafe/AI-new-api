@@ -99,11 +99,13 @@ func Login(c *gin.Context) {
 				unifiedStudentLoginFlow(c, username, password)
 				return
 			}
+			trackLoginIPAbuseAccount(c, &user, username)
 			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
 		}
 		return
 	}
 
+	trackLoginIPAbuseAccount(c, &user, username)
 	setupLogin(&user, nil, c)
 }
 
@@ -151,6 +153,7 @@ func loginMethodFromContext(c *gin.Context) string {
 
 // recordLoginAudit 记录登录成功审计日志（对所有用户启用，仅记录成功，不记录失败）。
 func recordLoginAudit(user *model.User, c *gin.Context) {
+	trackLoginIPAbuseAccount(c, user, "")
 	method := loginMethodFromContext(c)
 	ip := c.ClientIP()
 	extra := model.AuditOther{
@@ -165,6 +168,14 @@ func recordLoginAudit(user *model.User, c *gin.Context) {
 		params["verification_method"] = verifiedMethod
 	}
 	model.RecordLoginLog(user.Id, user.Role, user.Username, content, ip, "login", params, extra, c)
+}
+
+func trackLoginIPAbuseAccount(c *gin.Context, user *model.User, identifier string) {
+	if user != nil && user.Id > 0 {
+		middleware.TrackLoginIPAbuseAccount(c, fmt.Sprintf("user:%d", user.Id))
+		return
+	}
+	middleware.TrackLoginIPAbuseAccount(c, "name:"+identifier)
 }
 
 // setupLogin evaluates the shared login policy after primary authentication.
