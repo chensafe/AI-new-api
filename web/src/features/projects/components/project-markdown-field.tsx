@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */ import { Eye, Pencil } from 'lucide-react'
 import { useState } from 'react'
-import type { Path, UseFormReturn } from 'react-hook-form'
+import type { UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -35,7 +35,7 @@ import type { ProjectFormValues } from '../lib/project-schema'
 
 type ProjectMarkdownFieldProps = {
   form: UseFormReturn<ProjectFormValues>
-  name: Path<ProjectFormValues>
+  name: 'description' | 'contribution_guide'
   label: string
   placeholder?: string
 }

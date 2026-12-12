@@ -113,7 +113,7 @@ export function ProjectInvitationsPanel(props: ProjectInvitationsPanelProps) {
                 <div className='min-w-0'>
                   <div className='flex flex-wrap items-center gap-2'>
                     <Link
-                      to='/projects/$projectId/'
+                      to='/projects/$projectId'
                       params={{ projectId: String(invitation.project_id) }}
                       className='truncate text-sm font-medium hover:underline'
                     >

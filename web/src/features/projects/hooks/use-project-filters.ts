@@ -40,7 +40,7 @@ export type ProjectSearch = z.infer<typeof projectSearchSchema>
 
 export function useProjectFilters() {
   const search = useSearch({ from: '/projects/' })
-  const navigate = useNavigate()
+  const navigate = useNavigate({ from: '/projects/' })
   const [searchInput, setSearchInput] = useState(search.search ?? '')
 
   useEffect(() => {

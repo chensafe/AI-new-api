@@ -141,6 +141,7 @@ export interface SystemStatus {
     password_login_encryption_enabled?: boolean
     password_register_enabled?: boolean
     custom_oauth_providers?: CustomOAuthProviderInfo[]
+    unified_auth_register_url?: string
     [key: string]: unknown
   }
   // Allow direct access to common properties
@@ -188,6 +189,7 @@ export interface SystemStatus {
   password_login_encryption_enabled?: boolean
   password_register_enabled?: boolean
   custom_oauth_providers?: CustomOAuthProviderInfo[]
+  unified_auth_register_url?: string
   log_export_enabled?: boolean
   log_max_range_days?: number
   quota_remind_enabled?: boolean

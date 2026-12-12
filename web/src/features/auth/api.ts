@@ -37,6 +37,7 @@ import type {
   LoginPayload,
   LoginResponse,
   Login2FAResponse,
+  StudentLoginPayload,
   TwoFAPayload,
   RegisterPayload,
   ApiResponse,

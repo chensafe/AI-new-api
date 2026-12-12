@@ -88,18 +88,21 @@ export function QuotaGrants() {
   const updateOption = useUpdateOption()
 
   // useSystemOptions returns the response envelope; the option list is in .data.
-  const settings = useMemo(() => parseQuotaGrantSettings(response?.data), [response])
+  const settings = useMemo(
+    () => parseQuotaGrantSettings(response?.data),
+    [response]
+  )
   const [enabled, setEnabled] = useState(settings.enabled)
   const [period, setPeriod] = useState<GrantPeriod>(settings.period)
   const [amount, setAmount] = useState(() =>
-    quotaUnitsToEditableAmount(settings.amount)
+    String(quotaUnitsToEditableAmount(settings.amount))
   )
   const [clearZero, setClearZero] = useState(settings.clearZero)
 
   useEffect(() => {
     setEnabled(settings.enabled)
     setPeriod(settings.period)
-    setAmount(quotaUnitsToEditableAmount(settings.amount))
+    setAmount(String(quotaUnitsToEditableAmount(settings.amount)))
     setClearZero(settings.clearZero)
     // Resync the form whenever server-side options change.
   }, [settings])
@@ -113,7 +116,9 @@ export function QuotaGrants() {
 
   async function handleSave() {
     if (enabled && amountQuota <= 0) {
-      toast.error(t('Quota grant amount must be greater than zero when enabled'))
+      toast.error(
+        t('Quota grant amount must be greater than zero when enabled')
+      )
       return
     }
     const updates: Array<{ key: string; value: string }> = []
@@ -205,7 +210,7 @@ export function QuotaGrants() {
                   min={0}
                   step={getEditableQuotaStep()}
                   value={amount}
-                  onChange={(event) => setAmount(event.target.value)}
+                  onChange={(event) => setAmount(event.currentTarget.value)}
                   disabled={isLoading}
                 />
                 <p className='text-muted-foreground text-sm'>

@@ -133,7 +133,7 @@ function projectToFormValues(
         name: member.name,
         student_id:
           member.student_id ||
-          (member.user_id === currentUser?.id
+          (currentUser && member.user_id === currentUser.id
             ? currentUser.student_id || currentUser.username
             : ''),
         role: member.role,

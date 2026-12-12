@@ -832,6 +832,23 @@ function buildFlowGraph(
   }
 }
 
+function escapeTooltipTitle(value: string): string {
+  return value.replaceAll(/[&<>"']/g, (character) => {
+    switch (character) {
+      case '&':
+        return '&amp;'
+      case '<':
+        return '&lt;'
+      case '>':
+        return '&gt;'
+      case '"':
+        return '&quot;'
+      default:
+        return '&#39;'
+    }
+  })
+}
+
 function formatNumber(value: number): string {
   return Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(
     value
@@ -1330,9 +1347,13 @@ export function buildFlowSankeySpec(
             if (source && target) {
               const sourceLabel = sankeyDatumValue(datum, 'sourceLabel')
               const targetLabel = sankeyDatumValue(datum, 'targetLabel')
-              return `${sourceLabel ?? source} -> ${targetLabel ?? target}`
+              return escapeTooltipTitle(
+                `${sourceLabel ?? source} -> ${targetLabel ?? target}`
+              )
             }
-            return `${sankeyDatumValue(datum, 'name') ?? sankeyDatumValue(datum, 'rawLabel') ?? ''}`
+            return escapeTooltipTitle(
+              `${sankeyDatumValue(datum, 'name') ?? sankeyDatumValue(datum, 'rawLabel') ?? ''}`
+            )
           },
         },
         content: tooltipMetricLines(valueFormatter, labels),
