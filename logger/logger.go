@@ -39,6 +39,26 @@ func GetCurrentLogPath() string {
 	return currentLogPath
 }
 
+// CloseLogger closes the active log file and restores Gin's default writers.
+// It is primarily useful for graceful shutdown and isolated logger tests.
+func CloseLogger() error {
+	common.LogWriterMu.Lock()
+	defer common.LogWriterMu.Unlock()
+
+	currentLogPathMu.Lock()
+	file := currentLogFile
+	currentLogFile = nil
+	currentLogPath = ""
+	currentLogPathMu.Unlock()
+
+	gin.DefaultWriter = os.Stdout
+	gin.DefaultErrorWriter = os.Stderr
+	if file == nil {
+		return nil
+	}
+	return file.Close()
+}
+
 func SetupLogger() {
 	defer func() {
 		setupLogWorking = false

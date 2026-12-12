@@ -48,6 +48,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/project-categories":                         accessTokenAnyRule,
 	"GET /api/projects":                                   accessTokenAnyRule,
 	"GET /api/projects/mine":                              accessTokenSessionRule,
+	"GET /api/projects/mine/:id":                          accessTokenSessionRule,
 	"GET /api/projects/invitations":                       accessTokenSessionRule,
 	"POST /api/projects/invitations/:invitationId/accept": accessTokenSessionRule,
 	"DELETE /api/projects/invitations/:invitationId":      accessTokenSessionRule,
@@ -253,6 +254,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/redemption/:id":     accessTokenScopeRule("redemption:write"),
 
 	// router/api-router.go: /api/audit, /api/log, /api/data
+	"GET /api/project/admin/overview":           accessTokenSessionRule,
+	"GET /api/project/admin/projects":           accessTokenSessionRule,
 	"GET /api/project/admin/categories":         accessTokenSessionRule,
 	"POST /api/project/admin/categories":        accessTokenSessionRule,
 	"PUT /api/project/admin/categories/:id":     accessTokenSessionRule,
@@ -266,6 +269,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/log/self":                         accessTokenScopeRule("usage:read"),
 	"GET /api/log/self/search":                  accessTokenScopeRule("usage:read"),
 	"GET /api/log/export":                       accessTokenScopeRule("log:read"),
+	"GET /api/log/export/users":                 accessTokenScopeRule("log:read"),
 	"GET /api/log/self/export":                  accessTokenScopeRule("usage:read"),
 	"GET /api/data/":                            accessTokenScopeRule("log:read"),
 	"GET /api/data/perf-metrics/summary":        accessTokenScopeRule("log:read"),

@@ -52,6 +52,7 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/user/register",
 	"GET /api/user/login/encryption-key",
 	"POST /api/user/login",
+	"POST /api/user/login/student",
 	"POST /api/user/login/2fa",
 	"POST /api/user/login/verify",
 	"POST /api/user/login/passkey/begin",
@@ -86,8 +87,9 @@ var accessTokenExemptRoutes = []string{
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside
 // channelPermissionRoutes.
 var accessTokenHelperRoutes = map[string]authz.Permission{
-	"GET /api/task_plugin_options": authz.TaskPluginBind,
-	"GET /api/audit":               authz.AuditRead,
+	"GET /api/task_plugin_options":      authz.TaskPluginBind,
+	"GET /api/audit":                    authz.AuditRead,
+	"GET /api/request_plugin/instances": authz.TaskPluginBind,
 }
 
 func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
@@ -631,6 +633,23 @@ func TestProjectCategoryAdminRoutes(t *testing.T) {
 	}
 }
 
+func TestUpstreamRoutesRemainRegistered(t *testing.T) {
+	engine := newAccessTokenScopeTestEngine(t)
+	registered := map[string]bool{}
+	for _, route := range engine.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, key := range []string{
+		"GET /api/request_plugin/instances",
+		"PUT /api/request_plugin/instances",
+		"POST /api/request_plugin/dry_run",
+		"GET /api/system-info/sync",
+		"GET /api/data/perf-metrics/summary",
+		"GET /api/models/square_usage",
+	} {
+		assert.True(t, registered[key], "upstream route %s must remain registered", key)
+	}
+}
 func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	engine := newAccessTokenScopeTestEngine(t)
 	exempt := map[string]bool{}

@@ -1128,6 +1128,12 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					}
 					for range 2 {
 						require.NoError(t, model.InitDB())
+						openedDB := model.DB
+						t.Cleanup(func() {
+							connection, err := openedDB.DB()
+							require.NoError(t, err)
+							require.NoError(t, connection.Close())
+						})
 						require.NoError(t, model.InitLogDB())
 					}
 					if !upgrade {
